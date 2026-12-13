@@ -7,7 +7,8 @@ Two steps, both idempotent:
              company_tickers.json, accepted only if the SEC name shares a word with the IVV
              name (guards against reused tickers);
           b) by name, for delisted names: EDGAR's company autocomplete on the IVV name.
-          Unmatched securities are printed for a manual fix.
+          Unmatched securities are printed for a manual fix (match_method='manual';
+          such rows are never overwritten). See docs/SEC_EDGAR.md for the manual list.
 2. fetch  For each CIK, read data.sec.gov/submissions/CIK##########.json. The 'recent' block
           holds about a year or 1,000 filings, so the first (full) run also reads the older
           files[] pages that reach back to --start. Later runs read only 'recent'.
@@ -118,7 +119,8 @@ def name_lookup(name: str) -> tuple[int, str] | None:
         cik = h.get("_id") or src.get("cik")
         if not cik or not str(cik).isdigit():
             continue
-        score = len(want & words(ent)) / max(len(want), 1)
+        got = words(ent)
+        score = len(want & got) / max(len(want | got), 1)  # Jaccard: extra words count against
         if score >= 0.6 and (best is None or score > best[0]):
             best = (score, int(cik), ent)
     return (best[1], best[2]) if best else None
@@ -128,8 +130,12 @@ def cmd_map(s, args):
     uni = universe(s, args.tickers)
     sec = sec_get("https://www.sec.gov/files/company_tickers.json").json()
     by_ticker = {norm_ticker(v["ticker"]): (int(v["cik_str"]), v["title"]) for v in sec.values()}
+    manual = {r["security_id"] for r in get_all(s, "/rest/v1/security_cik",
+                                                {"select": "security_id", "match_method": "eq.manual"})}
     rows, missing = [], []
     for sid, u in uni.items():
+        if sid in manual:  # hand-verified rows are never overwritten
+            continue
         hit = None
         for t in u["tickers"]:
             m = by_ticker.get(norm_ticker(t))
