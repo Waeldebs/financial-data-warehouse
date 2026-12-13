@@ -13,6 +13,9 @@ in the environment (SEC fair-access rule); never commit the address.
   DISCK, DISH, DISHR, DWDP, DRE, FLIR, HRS, LH, M, PBCT, SYMC, TMK, UTX, VIAB, WCG, GE, PARA,
   WBD, TFCF, TFCFA, BMS, and corrections of four wrong name matches (HCP, L Brands, VF Corp,
   WestRock) plus Allergan plc (2019 IVV holding, not the pre-2015 Allergan Inc).
+  Sealed Air (SEE) -> 1012100 (the name match had picked an inactive 'SEALED AIR CORP US').
+- A security can link to several CIKs (primary key security_id + cik): both Exxon
+  securities link to Exxon Mobil Corp (34088) and ExxonMobil Holdings Corp (2115436, 2026).
 - Left unmapped on purpose: warrants, rights, when-issued lines and IVV placeholder rows
   (e.g. "DUMMY STOCK", "CASH ACCRUAL").
 

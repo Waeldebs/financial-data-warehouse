@@ -150,7 +150,7 @@ def cmd_map(s, args):
             rows.append({"security_id": sid, **hit, "checked_at": dt.datetime.now(dt.timezone.utc).isoformat()})
         else:
             missing.append(f"{sid} {u['tickers'][:3]} {u['name']}")
-    upsert(s, "security_cik", rows, "security_id")
+    upsert(s, "security_cik", rows, "security_id,cik")
     by = {}
     for r in rows:
         by[r["match_method"]] = by.get(r["match_method"], 0) + 1
@@ -227,8 +227,11 @@ def cmd_show(s, args):
         "security_id": f"in.({','.join(map(str, sids))})",
         "filed_date": f"gte.{day - dt.timedelta(days=7)}", "and": f"(filed_date.lte.{day + dt.timedelta(days=7)})",
         "order": "filed_date"})
-    for r in rows:
-        print(r)
+    seen = set()
+    for r in rows:  # a filing can reach a ticker through several securities/CIKs
+        if r["accession_no"] not in seen:
+            seen.add(r["accession_no"])
+            print(r)
 
 
 def main():
