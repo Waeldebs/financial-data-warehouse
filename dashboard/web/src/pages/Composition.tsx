@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useApi, useApp, q, fmt, cls, sectorColor, shiftYears, themeInk } from '../lib.tsx';
+import { useApi, useApp, q, fmt, cls, sectorColor, shiftYears, themeInk, seriesColor } from '../lib.tsx';
 import { Card, Chart, DataTable, Loading, ErrorBox, ProxyBadge, WeightBar } from '../components.tsx';
 import { treemap, stackedArea } from '../charts.ts';
 
@@ -9,7 +9,7 @@ export function Composition() {
   const comp = useApi<any>(q('composition', { date: s.date }));
   const cmp = useApi<any>(q('composition/compare', { a: dateB, b: s.date }));
   const chg = useApi<any>(q('composition/changes', { start: s.start, end: s.end }));
-  const top = useApi<any>(q('weights/top', { start: s.start, end: s.end, n: 15, sector: s.sector ?? undefined }));
+  const top = useApi<any>(q('weights/top', { start: s.start, end: s.end, n: 8, sector: s.sector ?? undefined }));
   const [assetFilter, setAssetFilter] = useState<'Equity' | 'all'>('Equity');
   const [cmpFilter, setCmpFilter] = useState<'all' | 'added' | 'removed' | 'held'>('all');
 
@@ -23,9 +23,9 @@ export function Composition() {
     // monthly buckets, identifier changes excluded from counts
     const m = new Map<string, { a: number; r: number }>();
     for (const e of ev) {
-      const k = e.date.slice(0, 7), ids = new Set(e.identifierChanges);
+      const k = e.date.slice(0, 7);
       const x = m.get(k) ?? { a: 0, r: 0 };
-      x.a += e.added.filter((a: any) => !ids.has(a.name)).length; x.r += e.removed.filter((a: any) => !ids.has(a.name)).length; m.set(k, x);
+      x.a += e.added.length; x.r += e.removed.length; m.set(k, x);
     }
     const months: string[] = []; for (let d = s.start.slice(0, 7); d <= s.end.slice(0, 7);) { months.push(d); const [y, mo] = d.split('-').map(Number); d = mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; }
     return {
@@ -38,11 +38,12 @@ export function Composition() {
     };
   }, [chg.data, theme, s.start, s.end]);
   const secCmp = useMemo(() => cmp.data && {
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } }, legend: { top: 0 }, grid: { left: 8, right: 16, top: 30, bottom: 8, containLabel: true },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, valueFormatter: (v: number) => `${v.toFixed(2)}%` }, legend: { top: 0 }, grid: { left: 8, right: 44, top: 30, bottom: 8, containLabel: true },
     xAxis: { type: 'value', axisLabel: { formatter: (v: number) => `${v}%` } },
     yAxis: { type: 'category', inverse: true, data: cmp.data.sectors.filter((x: any) => x.weight_a > 0 || x.weight_b > 0).sort((a: any, b: any) => b.weight_b - a.weight_b).map((x: any) => x.sector) },
-    series: [['a', cmp.data.a, theme === 'dark' ? '#5b6470' : '#a3abb5'], ['b', cmp.data.b, theme === 'dark' ? '#338ced' : '#257de0']].map(([k, n, c]) => ({
+    series: [['a', cmp.data.a, seriesColor(1, theme)], ['b', cmp.data.b, seriesColor(0, theme)]].map(([k, n, c]) => ({
       name: n, type: 'bar', barGap: '10%', barMaxWidth: 10, color: c, itemStyle: { borderRadius: [0, 3, 3, 0] },
+      label: { show: true, position: 'right', fontSize: 10, color: t.ink2, formatter: (p: any) => `${p.value.toFixed(1)}%` },
       data: cmp.data.sectors.filter((x: any) => x.weight_a > 0 || x.weight_b > 0).sort((a: any, b: any) => b.weight_b - a.weight_b).map((x: any) => x[`weight_${k}`]),
     })),
   }, [cmp.data, theme]);
@@ -70,13 +71,13 @@ export function Composition() {
             extra={<div className="seg"><button className={assetFilter === 'Equity' ? 'on' : ''} onClick={() => setAssetFilter('Equity')}>Equities</button><button className={assetFilter === 'all' ? 'on' : ''} onClick={() => setAssetFilter('all')}>All lines</button></div>}
             cols={[
               { key: 'ticker', label: 'Ticker', render: (r: any) => <b>{r.ticker}</b> },
-              { key: 'name', label: 'Name' },
+              { key: 'name', label: 'Name', render: (r: any) => <span title={r.name}>{(r.name ?? '').slice(0, 22)}</span> },
               { key: 'sector', label: 'Sector', render: (r: any) => <span><span className="legend-dot" style={{ background: sectorColor(r.sector ?? '', theme) }} />{r.sector}</span> },
               { key: 'weight', label: 'Weight', num: true, render: (r: any) => <WeightBar w={r.weight} max={maxW} /> },
               { key: 'weight_published', label: 'Published', num: true, render: (r: any) => r.weight_published == null ? <span className="dim">—</span> : fmt.pct(r.weight_published) },
               { key: 'units', label: 'Shares', num: true, render: (r: any) => fmt.num(r.units) },
               { key: 'price', label: 'Price', num: true, render: (r: any) => fmt.px(r.price) },
-              { key: 'market_value', label: 'Mkt value', num: true, render: (r: any) => fmt.big(r.market_value) },
+              { key: 'market_value', label: 'IVV position $', num: true, render: (r: any) => fmt.big(r.market_value) },
               { key: 'asset_class', label: 'Class' },
             ]} />
         )}
@@ -86,7 +87,7 @@ export function Composition() {
         <h3 style={{ margin: 0, fontSize: 14 }}>Compare two dates</h3>
         <label className="ctl">From <input type="date" min={meta.first} max={meta.last} value={dateB} onChange={e => e.target.value && set({ dateB: e.target.value })} /></label>
         <label className="ctl">To <input type="date" min={meta.first} max={meta.last} value={s.date} onChange={e => e.target.value && set({ date: e.target.value })} /></label>
-        {cmp.data && <span className="muted">{cmp.data.a} → {cmp.data.b}: <span className="up">{cmp.data.summary.added} entered</span> · <span className="down">{cmp.data.summary.removed} left</span> · {cmp.data.summary.held} held throughout{cmp.data.summary.idChanges ? ` · ${cmp.data.summary.idChanges} identifier-change lines excluded` : ""}</span>}
+        {cmp.data && <span className="muted">{cmp.data.a} → {cmp.data.b}: <span className="up">{cmp.data.summary.added} entered</span> · <span className="down">{cmp.data.summary.removed} left</span> · {cmp.data.summary.held} held throughout{cmp.data.summary.idChanges ? ` · ${cmp.data.summary.idChanges} identifier change(s) merged` : ""}</span>}
       </div>
       <Card className="c4" title="Sector weights" sub="from vs to">
         {!secCmp ? <Loading /> : <Chart option={secCmp} height={420} onClick={p => set({ sector: s.sector === p.name ? null : p.name })} />}
@@ -97,18 +98,17 @@ export function Composition() {
             extra={<div className="seg">{(['all', 'added', 'removed', 'held'] as const).map(k => <button key={k} className={cmpFilter === k ? 'on' : ''} onClick={() => setCmpFilter(k)}>{k === 'added' ? 'Entered' : k === 'removed' ? 'Left' : k === 'held' ? 'Held' : 'All'}</button>)}</div>}
             cols={[
               { key: 'ticker', label: 'Ticker', render: (r: any) => <b>{r.ticker}</b> },
-              { key: 'name', label: 'Name' },
-              { key: 'sector', label: 'Sector' },
-              { key: 'status', label: 'Status', render: (r: any) => <span><span className={`tag ${r.status === 'added' ? 'ok' : r.status === 'removed' ? 'bad' : ''}`}>{r.status === 'added' ? 'entered' : r.status === 'removed' ? 'left' : 'held'}</span>{r.idChange && <span className="tag warn" title="Same company name on the other side: identifier (ISIN) change, not an index change" style={{ marginLeft: 4 }}>ID change</span>}</span> },
-              { key: 'weight_a', label: `Weight ${cmp.data.a}`, num: true, render: (r: any) => fmt.pct(r.weight_a, 3) },
-              { key: 'weight_b', label: `Weight ${cmp.data.b}`, num: true, render: (r: any) => fmt.pct(r.weight_b, 3) },
+              { key: 'name', label: 'Name', render: (r: any) => <span title={`${r.name} · ${r.sector}`}>{(r.name ?? '').slice(0, 24)}</span> },
+              { key: 'status', label: 'Status', render: (r: any) => <span><span className={`tag ${r.status === 'added' ? 'ok' : r.status === 'removed' ? 'bad' : ''}`}>{r.status === 'added' ? 'entered' : r.status === 'removed' ? 'left' : 'held'}</span>{r.idChange && <span className="tag warn" title="Same company under a new identifier (ISIN change): merged into one row" style={{ marginLeft: 4 }}>ID change</span>}{r.instrument && <span className="tag" title="Warrant, right or when-issued line: not an index constituent" style={{ marginLeft: 4 }}>instrument</span>}</span> },
+              { key: 'weight_a', label: `Wt ${cmp.data.a.slice(2)}`, num: true, render: (r: any) => fmt.pct(r.weight_a, 3) },
+              { key: 'weight_b', label: `Wt ${cmp.data.b.slice(2)}`, num: true, render: (r: any) => fmt.pct(r.weight_b, 3) },
               { key: 'change', label: 'Δ weight', num: true, render: (r: any) => <span className={cls(r.change)}>{fmt.pp(r.change, 3)}</span> },
-              { key: 'ret', label: 'TR', num: true, render: (r: any) => <span className={cls(r.ret)}>{fmt.ret(r.ret)}</span> },
+              { key: 'ret', label: 'TR', num: true, csv: (r: any) => (r.ret == null ? null : +(r.ret * 100).toFixed(4)), csvLabel: 'tr_pct', render: (r: any) => <span className={cls(r.ret)}>{fmt.ret(r.ret)}</span> },
             ]} />
         )}
       </Card>
 
-      <Card className="c6" title="Companies entering and leaving" sub={`per month, ${s.start} → ${s.end} · ISIN/identifier changes excluded`}>
+      <Card className="c6" title="Companies entering and leaving" sub={`per month, ${s.start} → ${s.end} · ISIN changes and warrants/rights excluded`}>
         {!chgOpt ? <Loading /> : <Chart option={chgOpt} height={300} />}
       </Card>
       <Card className="c6" title="Index changes log" sub="each IVV session where the equity line-up changed">
@@ -118,7 +118,7 @@ export function Composition() {
               <thead><tr><th>Date</th><th>Entered</th><th>Left</th></tr></thead>
               <tbody>{events.map((e: any) => (
                 <tr key={e.date}>
-                  <td>{e.date}{e.identifierChanges.length > 0 && <span className="tag warn" title={`Same company on both sides (identifier change): ${e.identifierChanges.join(', ')}`} style={{ marginLeft: 6 }}>ID change</span>}</td>
+                  <td>{e.date}{e.identifierChanges.length > 0 && <span className="tag warn" title={`Same company under a new identifier (not an index change): ${e.identifierChanges.join(', ')}`} style={{ marginLeft: 6 }}>ID change</span>}</td>
                   <td style={{ whiteSpace: 'normal' }}>{e.added.map((a: any) => <a key={a.security_id} onClick={() => openStock(a.security_id)} title={`${a.name} · ${fmt.pct(a.weight, 3)}`} style={{ marginRight: 8 }} className="up">{a.ticker}</a>)}</td>
                   <td style={{ whiteSpace: 'normal' }}>{e.removed.map((a: any) => <a key={a.security_id} onClick={() => openStock(a.security_id)} title={`${a.name} · ${fmt.pct(a.weight, 3)}`} style={{ marginRight: 8 }} className="down">{a.ticker}</a>)}</td>
                 </tr>))}
@@ -129,7 +129,7 @@ export function Composition() {
         )}
       </Card>
 
-      <Card className="c12" title="Historical weights" sub={`top 15 at ${s.end}${s.sector ? ` in ${s.sector}` : ''} · stacked · zoom with the slider or scroll`}>
+      <Card className="c12" title="Historical weights" sub={`top 8 at ${s.end}${s.sector ? ` in ${s.sector}` : ''} · stacked · zoom with the slider or scroll`}>
         {!area ? <Loading /> : <Chart option={area} height={400} onClick={p => p.seriesId && /^\d+$/.test(p.seriesId) && openStock(Number(p.seriesId))} />}
       </Card>
     </div>

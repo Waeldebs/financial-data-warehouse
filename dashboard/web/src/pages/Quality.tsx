@@ -64,7 +64,7 @@ export function Quality() {
         <Kpi label="IVV sessions loaded" value={fmt.num(S.sessions)} delta={`${S.first} → ${S.last}`} />
         <Kpi label="Missing / stale dates" value={fmt.num((S.ledger.no_data ?? 0) + (S.ledger.stale_snapshot ?? 0))} delta={`${S.ledger.no_data ?? 0} no data (incl. weekends/holidays) · ${S.ledger.stale_snapshot ?? 0} stale holiday snapshots`} />
         <Kpi label="Securities" value={fmt.num(S.securities)} delta={`${S.equities} equities`} />
-        <Kpi label="Yahoo price mapping" value={`${S.priceStatus.verified ?? 0} verified`} delta={`${S.priceStatus.not_found ?? 0} not found · ${S.priceStatus.mismatch ?? 0} mismatch`} />
+        <Kpi label="Yahoo price mapping" value={`${S.priceStatus.verified ?? 0} verified`} delta={`${S.priceStatus.not_found ?? 0} not found · ${S.priceStatus.delisted_stub ?? 0} delisted (Yahoo 1-day stub) · ${S.priceStatus.mismatch ?? 0} real mismatch`} />
         <Kpi label="Database storage" value={fmt.bytes(S.dbBytes)} delta={usedPct != null ? `${usedPct.toFixed(0)}% of 500 MB free-plan limit` : ''} cls={usedPct != null && usedPct > 85 ? 'down' : ''} />
         <Kpi label="Last ingestion" value={S.lastHoldingsLoad?.slice(0, 10) ?? '—'} delta={`holdings ${S.lastHoldingsLoad?.slice(11, 16) ?? ''} UTC · prices ${S.lastPriceFetch?.slice(0, 16).replace('T', ' ') ?? ''} UTC · cache ${S.dashboardCache?.slice(11, 16)} UTC`} />
       </div>
@@ -89,7 +89,7 @@ export function Quality() {
       <Card className="c6" title="Securities without Yahoo prices" sub="IVV-reported prices remain available (ivv_security_prices)">
         <DataTable rows={d.unmapped} csvName="unmapped_securities" initialSort={['ivv_days', 'desc']} maxHeight={360} onRow={(r: any) => openStock(r.security_id)}
           cols={[{ key: 'ticker', label: 'Ticker', render: (r: any) => <b>{r.ticker}</b> }, { key: 'name', label: 'Name' },
-            { key: 'status', label: 'Status', render: (r: any) => <span className={`tag ${r.status === 'mismatch' ? 'warn' : 'bad'}`}>{r.status}</span> }, { key: 'reason', label: 'Reason' },
+            { key: 'status', label: 'Status', render: (r: any) => r.status === 'mismatch' && r.reason === 'stub_only' ? <span className="tag" title="Yahoo keeps only a 1-day stub for this delisted ticker">delisted stub</span> : <span className={`tag ${r.status === 'mismatch' ? 'warn' : 'bad'}`}>{r.status === 'mismatch' ? 'real mismatch' : r.status}</span> }, { key: 'reason', label: 'Reason' },
             { key: 'ivv_days', label: 'IVV days', num: true }, { key: 'last_held', label: 'Last held' }, { key: 'tried_symbols', label: 'Tried', value: (r: any) => (r.tried_symbols ?? []).join(' ') }]} />
       </Card>
       <Card className="c6" title="Price discrepancies" sub="Yahoo vs IVV close, days > 1% apart · click to inspect">

@@ -2,13 +2,23 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 // ---------------- API ----------------
+/** Snapshot build (Claude artifact): the API runs in the browser on embedded data. */
+export const SNAPSHOT = import.meta.env.VITE_SNAPSHOT === '1';
+export async function apiGet<T = any>(url: string, asText = false): Promise<T> {
+  if (SNAPSHOT) {
+    const { localApi } = await import('./snapshot/local-api.ts');
+    const r = await localApi(url);
+    if (r.status >= 400) throw new Error(r.body?.error ?? `${r.status}`);
+    return (asText ? r.text : r.body) as T;
+  }
+  const r = await fetch(url);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `${r.status} ${r.statusText}`);
+  return (asText ? r.text() : r.json()) as Promise<T>;
+}
 const cache = new Map<string, Promise<any>>();
 export function fetchJson<T = any>(url: string): Promise<T> {
   if (!cache.has(url)) {
-    const p = fetch(url).then(async r => {
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `${r.status} ${r.statusText}`);
-      return r.json();
-    });
+    const p = apiGet<T>(url);
     p.catch(() => cache.delete(url));
     cache.set(url, p);
     if (cache.size > 300) cache.delete(cache.keys().next().value!);
@@ -67,7 +77,7 @@ function parseHash(meta: Meta): AppState {
   const lastYear = meta.dates.find(d => d >= shiftYears(meta.last, -1)) ?? meta.first;
   return {
     page: (['overview', 'composition', 'sectors', 'stock', 'quality', 'raw'].includes(page) ? page : 'overview') as Page,
-    start: p.get('start') ?? lastYear, end: p.get('end') ?? meta.last, date: p.get('date') ?? meta.last,
+    ...(() => { const a = p.get('start') ?? lastYear, b = p.get('end') ?? meta.last; return a > b ? { start: b, end: a } : { start: a, end: b }; })(), date: p.get('date') ?? meta.last,
     sector: p.get('sector'), sid: p.get('sid') ? Number(p.get('sid')) : null,
     compare: (p.get('compare') ?? '').split(',').filter(Boolean).map(Number), dateB: p.get('dateB'), table: p.get('table'),
   };
@@ -87,12 +97,12 @@ export function shiftMonths(d: string, m: number) { const x = new Date(d + 'T00:
 
 export function AppProvider({ meta, children }: { meta: Meta; children: React.ReactNode }) {
   const [s, setS] = useState<AppState>(() => parseHash(meta));
-  const [theme, setThemeS] = useState<'dark' | 'light'>(() => (localStorage.getItem('theme') as any) ?? 'dark');
+  const [theme, setThemeS] = useState<'dark' | 'light'>(() => { try { return (localStorage.getItem('theme') as any) ?? 'dark'; } catch { return 'dark'; } });
   const skip = useRef(false);
-  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme); }, [theme]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem('theme', theme); } catch { /* storage unavailable */ } }, [theme]);
   useEffect(() => {
     const h = toHash(s);
-    if (location.hash !== h) { skip.current = true; history.pushState(null, '', h); }
+    if (location.hash !== h) { skip.current = true; try { history.pushState(null, '', h); } catch { /* sandboxed frame */ } }
   }, [s]);
   useEffect(() => {
     const on = () => setS(parseHash(meta));
@@ -114,7 +124,8 @@ export function AppProvider({ meta, children }: { meta: Meta; children: React.Re
 export const CAT_DARK = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
 export const CAT_LIGHT = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
 const SECTOR_ORDER = ['Information Technology', 'Financials', 'Health Care', 'Consumer Discretionary', 'Communication', 'Industrials', 'Consumer Staples', 'Energy', 'Utilities', 'Real Estate', 'Materials'];
-const NEUTRAL_DARK = ['#8d96a3', '#6b7480', '#b7bec8'], NEUTRAL_LIGHT = ['#7b8490', '#a3abb5', '#545c66'];
+// Three smallest sectors: muted but distinct (khaki, brown, slate), always shown with labels/tooltips.
+const NEUTRAL_DARK = ['#b3a26f', '#a1765f', '#7f94a8'], NEUTRAL_LIGHT = ['#9c8a4f', '#8d5f47', '#5f7891'];
 export function sectorColor(sector: string, theme: 'dark' | 'light') {
   const i = SECTOR_ORDER.indexOf(sector);
   const cat = theme === 'dark' ? CAT_DARK : CAT_LIGHT, neu = theme === 'dark' ? NEUTRAL_DARK : NEUTRAL_LIGHT;
@@ -144,7 +155,21 @@ export function downloadCsv(name: string, rows: Record<string, any>[], cols?: st
   if (!rows.length) return;
   const c = cols ?? Object.keys(rows[0]);
   const esc = (v: any) => { if (v == null) return ''; const s = typeof v === 'object' ? JSON.stringify(v) : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const blob = new Blob([[c.join(','), ...rows.map(r => c.map(k => esc(r[k])).join(','))].join('\n')], { type: 'text/csv' });
+  saveCsv(name, [c.join(','), ...rows.map(r => c.map(k => esc(r[k])).join(','))].join('\n'));
+}
+/** Downloads a CSV; inside a Claude artifact (downloads blocked) copies it to the clipboard instead. */
+export function saveCsv(name: string, text: string) {
+  if (SNAPSHOT) {
+    navigator.clipboard.writeText(text).then(() => toast(`CSV copied to clipboard (${text.split('\n').length - 1} rows): paste into Excel or Sheets`), () => toast('Copy failed: the browser blocked clipboard access'));
+    return;
+  }
+  const blob = new Blob([text], { type: 'text/csv' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name.endsWith('.csv') ? name : `${name}.csv`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+export function toast(msg: string) {
+  const el = document.createElement('div');
+  el.className = 'toast'; el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 3500);
 }

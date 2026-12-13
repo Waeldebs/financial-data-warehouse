@@ -112,7 +112,10 @@ export function Stock() {
     };
   }, [d, theme, s.start, s.end]);
 
-  const cmpOpt = useMemo(() => cmp.data && perfLines(cmp.data.dates, cmp.data.series.map((x: any, i: number) => ({ name: x.ticker + (x.available ? '' : ' (no Yahoo prices)'), data: x.data, color: seriesColor(i, theme) })), theme, { zoom: true }), [cmp.data, theme]);
+  const cmpOpt = useMemo(() => cmp.data && perfLines(cmp.data.dates, [
+    ...cmp.data.series.map((x: any, i: number) => ({ name: x.ticker + (x.available ? '' : ' (no Yahoo prices)'), data: x.data, color: seriesColor(i, theme) })),
+    ...(cmp.data.index ? [{ name: 'IVV proxy index', data: cmp.data.index.data, color: theme === 'dark' ? '#e8eaed' : '#16191d' }] : []),
+  ], theme, { zoom: true }), [cmp.data, theme]);
   const cmpW = useMemo(() => cmp.data && {
     tooltip: { trigger: 'axis', valueFormatter: (v: number) => fmt.pct(v, 3) }, legend: { top: 0 }, grid: { left: 52, right: 16, top: 30, bottom: 28 },
     xAxis: { type: 'category', data: cmp.data.dates, boundaryGap: false }, yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `${v}%` } },
@@ -122,10 +125,15 @@ export function Stock() {
 
   const lastW = d?.weights?.[d.weights.length - 1];
   const p = d?.prices;
-  const periodRet = useMemo(() => {
-    if (!p) return null;
+  const { periodRet, vol, mdd } = useMemo(() => {
+    if (!p) return { periodRet: null, vol: null, mdd: null };
     const i0 = p.d.findIndex((x: string) => x >= s.start), i1 = p.d.findLastIndex((x: string) => x <= s.end);
-    return i0 >= 0 && i1 > i0 ? p.a[i1] / p.a[i0] - 1 : null;
+    if (!(i0 >= 0 && i1 > i0)) return { periodRet: null, vol: null, mdd: null };
+    const rs: number[] = []; let peak = p.a[i0], dd = 0;
+    for (let i = i0 + 1; i <= i1; i++) { if (p.a[i - 1] > 0 && p.a[i] > 0) rs.push(p.a[i] / p.a[i - 1] - 1); peak = Math.max(peak, p.a[i]); dd = Math.min(dd, p.a[i] / peak - 1); }
+    const m = rs.reduce((a, b) => a + b, 0) / rs.length;
+    const sd = Math.sqrt(rs.reduce((a, b) => a + (b - m) ** 2, 0) / Math.max(1, rs.length - 1));
+    return { periodRet: p.a[i1] / p.a[i0] - 1, vol: sd * Math.sqrt(252), mdd: dd };
   }, [p, s.start, s.end]);
 
   return (
@@ -144,7 +152,7 @@ export function Stock() {
           <span style={{ fontSize: 15 }}>{d.latest?.name}</span>
           {d.latest?.sector && <span className="tag"><span className="legend-dot" style={{ background: sectorColor(d.latest.sector, theme) }} />{d.latest.sector}</span>}
           <span className={`tag ${d.priceMap?.status === 'verified' ? 'ok' : 'warn'}`}>{d.priceMap?.status === 'verified' ? `Yahoo ${d.series?.symbol} · verified` : `Yahoo: ${d.priceMap?.status ?? 'unmapped'}`}</span>
-          {p && <span className="muted">Last {fmt.px(p.c[p.c.length - 1])} on {p.d[p.d.length - 1]} · period TR <span className={cls(periodRet)}>{fmt.ret(periodRet)}</span></span>}
+          {p && <span className="muted">Last {fmt.px(p.c[p.c.length - 1])} on {p.d[p.d.length - 1]} · period TR <span className={cls(periodRet)}>{fmt.ret(periodRet)}</span> · vol {fmt.pct(vol == null ? null : vol * 100, 1)} · max DD <span className="down">{fmt.ret(mdd, 1)}</span></span>}
           {lastW && <span className="muted">IVV weight {fmt.pct(lastW.weight, 3)} on {lastW.date}{d.last_held !== lastW.date ? '' : ''}</span>}
           {s.compare.length === 0 && <button className="btn" onClick={() => set({ compare: [d.security.security_id] })}>Compare…</button>}
         </div>
@@ -183,8 +191,8 @@ export function Stock() {
         <Card className="c4" title="Historical tickers" sub="as reported by IVV">
           <DataTable rows={d.tickerHistory} search={false} maxHeight={260} cols={[{ key: 'ticker', label: 'Ticker' }, { key: 'first_seen', label: 'First seen' }, { key: 'last_seen', label: 'Last seen' }]} />
         </Card>
-        <Card className="c4" title="Dividends & corporate actions" sub="Yahoo Finance">
-          <DataTable rows={(d.actions as any[]).slice().reverse()} search={false} csvName={`${d.ticker}_actions`} maxHeight={260}
+        <Card className="c4" title="Dividends & corporate actions" sub={`Yahoo Finance · ${s.start} → ${s.end}`}>
+          <DataTable rows={(d.actions as any[]).filter((a: any) => a.ex_date >= s.start && a.ex_date <= s.end).reverse()} search={false} csvName={`${d.ticker}_actions`} maxHeight={260}
             cols={[{ key: 'ex_date', label: 'Ex-date' }, { key: 'action_type', label: 'Type', render: (r: any) => r.action_type === 'split' ? <span className={`tag ${r.split_class === 'split' ? 'ok' : 'warn'}`}>{r.split_class === 'split' ? 'split' : r.split_class === 'spinoff' ? 'spin-off adj.' : 'split (unverified)'}</span> : 'dividend' },
               { key: 'value', label: 'Value', num: true, render: (r: any) => r.action_type === 'dividend' ? `$${r.value.toFixed(4)}` : `${r.value}:1` }]} />
         </Card>

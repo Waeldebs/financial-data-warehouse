@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
-import { AppProvider, Meta, Page, useApp, shiftMonths, shiftYears, fetchJson } from './lib.tsx';
+import { AppProvider, Meta, Page, useApp, shiftMonths, shiftYears, fetchJson, apiGet, SNAPSHOT, toast } from './lib.tsx';
 import { Icon } from './components.tsx';
 import { Overview } from './pages/Overview.tsx';
 import { Composition } from './pages/Composition.tsx';
@@ -21,12 +21,15 @@ const NAV: [Page, string, string][] = [
 
 function Shell() {
   const { s, go, theme, setTheme, meta } = useApp();
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('nav') === 'c');
-  useEffect(() => localStorage.setItem('nav', collapsed ? 'c' : 'o'), [collapsed]);
+  const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('nav') === 'c'; } catch { return false; } });
+  const [mobileNav, setMobileNav] = useState(false);
+  useEffect(() => { try { localStorage.setItem('nav', collapsed ? 'c' : 'o'); } catch { /* storage unavailable */ } }, [collapsed]);
+  useEffect(() => setMobileNav(false), [s.page]);
   const Page = { overview: Overview, composition: Composition, sectors: Sectors, stock: Stock, quality: Quality, raw: Raw }[s.page];
   return (
     <div className="app">
-      <nav className={`nav ${collapsed ? 'collapsed' : ''}`}>
+      {mobileNav && <div className="scrim" onClick={() => setMobileNav(false)} />}
+      <nav className={`nav ${collapsed ? 'collapsed' : ''} ${mobileNav ? 'open' : ''}`}>
         <div className="brand">
           <span className="logo"><svg width="14" height="14" viewBox="0 0 16 16"><path d="M2 12l4-5 3 3 5-7" stroke="#fff" strokeWidth="1.8" fill="none" /></svg></span>
           <div><b>S&amp;P 500 Intelligence</b><small>IVV holdings warehouse</small></div>
@@ -40,9 +43,11 @@ function Shell() {
       </nav>
       <div className="main">
         <div className="topbar">
+          <button className="iconbtn burger" title="Menu" onClick={() => setMobileNav(!mobileNav)}><Icon n="menu" /></button>
           <h1>{NAV.find(n => n[0] === s.page)?.[1]}</h1>
-          <PeriodControl />
+          {s.page !== 'quality' && s.page !== 'raw' && <PeriodControl />}
           <span className="grow" />
+          {SNAPSHOT && <span className="snapbadge" title="Static copy of the warehouse embedded in this page. It does not update; the live app reads Supabase directly.">Snapshot · exported {meta.loadedAt?.slice(0, 16).replace('T', ' ')} UTC</span>}
           <button className="iconbtn" title="Toggle dark / light" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon n={theme === 'dark' ? 'sun' : 'moon'} /></button>
         </div>
         <div className="content"><Page /></div>
@@ -54,6 +59,10 @@ function Shell() {
 function PeriodControl() {
   const { s, set, meta } = useApp();
   const last = meta.last;
+  // An inverted range is swapped rather than silently collapsed.
+  const setRange = (start: string, end: string) => {
+    if (start > end) { toast(`Dates swapped: ${end} → ${start}`); set({ start: end, end: start }); } else set({ start, end });
+  };
   const presets: [string, string][] = [
     ['1M', shiftMonths(last, -1)], ['3M', shiftMonths(last, -3)], ['YTD', `${last.slice(0, 4)}-01-01`], ['1Y', shiftYears(last, -1)],
     ['3Y', shiftYears(last, -3)], ['5Y', shiftYears(last, -5)], ['Max', meta.first],
@@ -61,10 +70,10 @@ function PeriodControl() {
   const snapUp = (d: string) => meta.dates.find(x => x >= d) ?? meta.first;
   const active = s.end === last ? presets.find(([, d]) => snapUp(d) === s.start)?.[0] : undefined;
   return (
-    <div className="row">
+    <div className="row period">
       <div className="seg">{presets.map(([k, d]) => <button key={k} className={active === k ? 'on' : ''} onClick={() => set({ start: snapUp(d), end: last })}>{k}</button>)}</div>
-      <label className="ctl">From <input type="date" min={meta.first} max={meta.last} value={s.start} onChange={e => e.target.value && set({ start: e.target.value })} /></label>
-      <label className="ctl">To <input type="date" min={meta.first} max={meta.last} value={s.end} onChange={e => e.target.value && set({ end: e.target.value })} /></label>
+      <label className="ctl">From <input type="date" min={meta.first} max={meta.last} value={s.start} onChange={e => e.target.value && setRange(e.target.value, s.end)} /></label>
+      <label className="ctl">To <input type="date" min={meta.first} max={meta.last} value={s.end} onChange={e => e.target.value && setRange(s.start, e.target.value)} /></label>
       {s.sector && <span className="chip">Sector: {s.sector}<button onClick={() => set({ sector: null })}>×</button></span>}
     </div>
   );
@@ -74,13 +83,13 @@ function Boot() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [status, setStatus] = useState('Connecting to warehouse…');
   useEffect(() => {
-    document.documentElement.dataset.theme = localStorage.getItem('theme') ?? 'dark';
+    try { document.documentElement.dataset.theme = localStorage.getItem('theme') ?? 'dark'; } catch { document.documentElement.dataset.theme = 'dark'; }
     let stop = false;
     const poll = async () => {
       try {
-        const st = await fetch('/api/status').then(r => r.json());
+        const st = await apiGet('/api/status');
         if (st.status === 'ready') { setMeta(await fetchJson<Meta>('/api/meta')); return; }
-        setStatus(st.status === 'error' ? `Warehouse load failed: ${st.error}` : `Building analytical cache from Supabase… ${st.progress ?? ''}`);
+        setStatus(st.status === 'error' ? `Warehouse load failed: ${st.error}` : SNAPSHOT ? `Loading data snapshot… ${st.progress ?? ''}` : `Building analytical cache from Supabase… ${st.progress ?? ''}`);
       } catch { setStatus('API server not reachable'); }
       if (!stop) setTimeout(poll, 1500);
     };
