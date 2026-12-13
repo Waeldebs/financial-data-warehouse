@@ -104,6 +104,56 @@ class FuturesCalendar(unittest.TestCase):
     def test_holiday_friday_moves_back(self):
         self.assertEqual(self.f.final_settlement(2026, 6), dt.date(2026, 6, 18))   # Juneteenth
 
+    def test_easter(self):
+        for y, d in [(2019, (4, 21)), (2024, (3, 31)), (2026, (4, 5)), (2027, (3, 28)), (2038, (4, 25))]:
+            self.assertEqual(self.f.easter(y), dt.date(y, *d))
+
+    def test_holiday_rules(self):
+        self.assertTrue(self.f.exchange_holiday(dt.date(2008, 3, 21)))    # Good Friday
+        self.assertTrue(self.f.exchange_holiday(dt.date(2027, 6, 18)))    # Juneteenth Sat -> Fri
+        self.assertTrue(self.f.exchange_holiday(dt.date(2033, 6, 20)))    # Juneteenth Sun -> Mon
+        self.assertFalse(self.f.exchange_holiday(dt.date(2021, 6, 18)))   # before NYSE observed it
+        self.assertFalse(self.f.exchange_holiday(dt.date(2025, 6, 20)))
+
+    def test_settlement_on_holiday_moves_back(self):
+        self.assertEqual(self.f.final_settlement(2008, 3), dt.date(2008, 3, 20))   # Good Friday
+        self.assertEqual(self.f.final_settlement(2027, 6), dt.date(2027, 6, 17))   # audit 2026-12-13
+        self.assertEqual(self.f.final_settlement(2032, 6), dt.date(2032, 6, 17))
+        self.assertEqual(self.f.final_settlement(2033, 6), dt.date(2033, 6, 17))   # holiday is Monday
+
+    def test_settlements_are_business_days(self):
+        for c in self.f.es_contracts(2000, 2060):
+            d = dt.date.fromisoformat(c["final_settlement"])
+            self.assertLess(d.weekday(), 5, c)
+            self.assertFalse(self.f.exchange_holiday(d), c)
+            self.assertIn(d.day, range(14, 22), c)
+
+    def test_observed_roll_dates(self):
+        # Yahoo ES=F switched contract the session after these dates (basis jump checked 2019-2026)
+        for y, m, d in [(2019, 3, 15), (2020, 3, 20), (2022, 6, 17), (2024, 12, 20), (2026, 9, 18)]:
+            self.assertEqual(self.f.final_settlement(y, m), dt.date(y, m, d))
+
+    def test_same_ignores_float_noise_only(self):
+        self.assertTrue(self.f.same({"v": 4.21, "d": "2024-01-02"}, {"v": 4.21 + 1e-12, "d": "2024-01-02"}))
+        self.assertFalse(self.f.same({"v": 4.21}, {"v": 4.22}))
+        self.assertFalse(self.f.same(None, {"v": 1.0}))
+        self.assertFalse(self.f.same({"d": "2027-06-18"}, {"d": "2027-06-17"}))
+
+    def test_upsert_changed_sends_only_changes(self):
+        sent = []
+        orig = self.f.call
+        self.f.call = lambda s, m, path, **kw: sent.append(kw["json"])
+        try:
+            rows = [{"k": 1, "v": 1.0}, {"k": 2, "v": 2.0}, {"k": 3, "v": 3.0}]
+            n = self.f.upsert_changed(None, "t", rows, [{"k": 1, "v": 1.0}, {"k": 2, "v": 2.5}, None], False)
+            self.assertEqual(n, 2)
+            self.assertEqual(sent, [[{"k": 2, "v": 2.0}, {"k": 3, "v": 3.0}]])
+            sent.clear()
+            self.assertEqual(self.f.upsert_changed(None, "t", rows[:1], [rows[0]], False), 0)
+            self.assertEqual(sent, [])                         # unchanged re-run sends nothing
+        finally:
+            self.f.call = orig
+
     def test_contract_codes(self):
         cs = self.f.es_contracts(2026, 2026)
         self.assertEqual([c["contract_code"] for c in cs], ["ESH26", "ESM26", "ESU26", "ESZ26"])
