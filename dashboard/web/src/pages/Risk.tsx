@@ -5,6 +5,7 @@ import { hbars } from '../charts.ts';
 import { lines } from './Futures.tsx';
 
 type Theme = 'dark' | 'light';
+const SHORT: Record<string, string> = { futures: '1M futures', spx: 'S&P 500 (^GSPC)', index: 'IVV proxy (TR)' };
 const pct = (x: number | null | undefined, d = 1) => (x == null || !Number.isFinite(x) ? '—' : `${(x * 100).toFixed(d)}%`);
 const n2 = (x: number | null | undefined, d = 2) => (x == null || !Number.isFinite(x) ? '—' : x.toFixed(d));
 
@@ -41,8 +42,8 @@ function scatter(rows: any[], theme: Theme) {
   for (const r of rows) { const s = r.sector ?? 'Unknown'; if (!bySector.has(s)) bySector.set(s, []); bySector.get(s)!.push(r); }
   return {
     tooltip: { formatter: (p: any) => { const r = p.data.r; return `<b>${r.ticker}</b> · ${r.name ?? ''}<br/>${r.sector}<br/>Beta <b>${n2(r.beta)}</b> · volatility <b>${pct(r.vol)}</b><br/>Correlation ${n2(r.corr)} · weight ${fmt.pct(r.weight)}<br/>Share of benchmark variance ${pct(r.riskShare, 2)}`; } },
-    legend: { type: 'scroll', top: 0, textStyle: { fontSize: 10 } },
-    grid: { left: 48, right: 16, top: 36, bottom: 36 },
+    legend: { type: 'plain', top: 0, itemGap: 8, textStyle: { fontSize: 10 } },
+    grid: { left: 56, right: 16, top: 64, bottom: 36 },
     xAxis: { type: 'value', name: 'Beta', nameLocation: 'middle', nameGap: 24, scale: true, splitLine: { lineStyle: { color: t.grid } } },
     yAxis: { type: 'value', name: 'Volatility', nameLocation: 'middle', nameGap: 38, axisLabel: { formatter: (v: number) => `${(v * 100).toFixed(0)}%` }, scale: true },
     series: [...bySector].map(([s, list]) => ({
@@ -81,7 +82,7 @@ export function Risk() {
   const share = useMemo(() => data && hbars([...secs].sort((a, b) => b.riskShare - a.riskShare).map(x => ({ name: x.sector, value: x.riskShare * 100, color: sectorColor(x.sector, theme), label: `weight ${fmt.pct(x.weight)}` })), theme, { format: v => `${v.toFixed(1)}%` }), [data, theme]);
   const hist = useMemo(() => data && histogram(data.hist, theme), [data, theme]);
   const mat = useMemo(() => data && matrix(data.matrix.sectors, mode === 'corr' ? data.matrix.corr : data.matrix.cov, theme, mode), [data, theme, mode]);
-  const rb = useMemo(() => sr && lines(sr.dates, secs.slice(0, 8).map(x => ({ name: x.sector, data: x.rollBeta, color: sectorColor(x.sector, theme) })), theme, { unit: v => v.toFixed(2), axis: v => v.toFixed(1) }), [sr, theme]);
+  const rb = useMemo(() => sr && lines(sr.dates, secs.slice(0, 8).map(x => ({ name: x.sector, data: x.rollBeta, color: sectorColor(x.sector, theme) })), theme, { unit: v => v.toFixed(2), axis: v => v.toFixed(1), wrapLegend: true }), [sr, theme]);
   const sc = useMemo(() => data && scatter(data.stocks, theme), [data, theme]);
 
   const cols = [
@@ -103,7 +104,7 @@ export function Risk() {
     <div className="grid">
       <div className="c12 row">
         <span className="muted">Benchmark</span>
-        <div className="seg">{data.benches.map((b: any) => <button key={b.key} className={data.bench.key === b.key ? 'on' : ''} onClick={() => setBench(b.key)}>{b.label}</button>)}</div>
+        <div className="seg">{data.benches.map((b: any) => <button key={b.key} title={b.label} className={data.bench.key === b.key ? 'on' : ''} onClick={() => setBench(b.key)}>{SHORT[b.key] ?? b.label}</button>)}</div>
         <span className="muted">Window</span>
         <div className="seg">{[21, 63, 126, 252].map(n => <button key={n} className={win === n ? 'on' : ''} onClick={() => setWin(n)}>{n}d</button>)}</div>
         <span style={{ flex: 1 }} />
@@ -134,7 +135,7 @@ export function Risk() {
         <Chart option={sc} height={340} onClick={p => p.data?.r && openStock(p.data.r.security_id)} />
       </Card>
 
-      <Card className="c12" title="Constituent risk" sub={`${data.stocks.length} largest of ${data.stocksCount} priced constituents · beta, correlation and idiosyncratic vol vs ${data.bench.label}`} note={data.bench.note}>
+      <Card className="c12" title="Constituent risk" sub={`${data.stocks.length} largest of ${data.stocksCount} priced constituents · beta, correlation and idiosyncratic vol vs ${data.bench.label}`} note={<>{data.bench.note} <b>Why some 2026 correlations are low:</b> over 2026 several mega caps (e.g. AAPL) moved much less with the market than in 2019–2021, and energy and staples moved against it. The figures come from daily Yahoo adjusted closes and were checked against SQL on the raw prices, so they reflect the data, not a calculation error. Compare periods with the date bar.</>}>
         <DataTable rows={data.stocks} cols={cols as any} csvName={`risk_${data.bench.key}_${data.start}_${data.end}`} onRow={(r: any) => openStock(r.security_id)} maxHeight={460} />
       </Card>
     </div>

@@ -17,13 +17,15 @@ export function treemap(rows: Holding[], theme: Theme, opts: { colorBy: 'return'
     bySector.get(s)!.push(r);
   }
   const total = [...bySector.values()].flat().reduce((a, b) => a + (b.weight ?? 0), 0);
-  const small = (w: number | null) => (w ?? 0) / total < 0.0035; // ~ under 40x30 px at the default size
+  const small = (w: number | null) => (w ?? 0) / total < 0.006; // ~ under 40x30 px at the default size
   const data = [...bySector].map(([s, list]) => ({
     name: s, id: `sector:${s}`,
     value: list.reduce((a, b) => a + (b.weight ?? 0), 0),
     itemStyle: { borderColor: t.surface, borderWidth: 2, gapWidth: 1, color: opts.colorBy === 'sector' ? sectorColor(s, theme) : undefined },
     children: list.map(r => ({
       name: r.ticker, id: `sec:${r.security_id}`, value: r.weight, sid: r.security_id, full: r.name, ret: r.ret, sector: s,
+      // the return line only on tiles big enough to hold it; mid-size tiles show the ticker alone
+      full2: (r.weight ?? 0) / total >= 0.02,
       itemStyle: { color: opts.colorBy === 'return' ? retColor(r.ret, lim, theme) : sectorColor(s, theme), borderColor: t.surface },
       label: { show: !small(r.weight), color: opts.colorBy === 'return' && theme === 'light' && Math.abs((r.ret ?? 0) / lim) < 0.45 ? t.ink : '#fff' },
     })),
@@ -39,7 +41,14 @@ export function treemap(rows: Holding[], theme: Theme, opts: { colorBy: 'return'
     series: [{
       type: 'treemap', data, roam: false, nodeClick: false, breadcrumb: { show: false }, width: '100%', height: '100%', top: 0, left: 0,
       squareRatio: 0.75, leafDepth: 2, visibleMin: 30,
-      label: { show: true, formatter: (p: any) => (p.data.sid == null ? '' : opts.colorBy === 'return' && p.data.ret != null ? `${p.name}\n${fmt.ret(p.data.ret, 1)}` : p.name), color: '#fff', fontSize: 11, lineHeight: 13, overflow: 'truncate' },
+      // A label wider than its tile: turn it vertical on tall narrow tiles, otherwise shrink it.
+      labelLayout: (p: any) => {
+        const r = p.rect, l = p.labelRect;
+        if (!r || !l || l.width <= r.width - 2) return {};
+        if (r.height > r.width * 1.3 && l.width <= r.height - 2) return { rotate: 90 };
+        return { fontSize: 9 };
+      },
+      label: { show: true, formatter: (p: any) => (p.data.sid == null ? '' : opts.colorBy === 'return' && p.data.ret != null && p.data.full2 ? `${p.name}\n${fmt.ret(p.data.ret, 1)}` : p.name), color: '#fff', fontSize: 11, lineHeight: 13, overflow: 'none' },
       upperLabel: { show: true, height: 18, color: t.ink, fontSize: 11, fontWeight: 600, backgroundColor: 'transparent' },
       levels: [
         { itemStyle: { borderColor: t.surface, borderWidth: 0, gapWidth: 3 }, upperLabel: { show: false } },
@@ -62,8 +71,8 @@ export function stackedArea(dates: string[], series: { name: string; data: (numb
         return `<b>${ps[0]?.axisValue}</b> · total ${fmt.pct(tot)}<br/>` + rows.map(p => `${p.marker}${p.seriesName} <b style="float:right;margin-left:16px">${fmt.pct(p.value)}</b>`).join('<br/>');
       },
     },
-    legend: { type: 'scroll', top: 0, selected: hidden },
-    grid: { left: 48, right: 16, top: 34, bottom: opts.zoom ? 56 : 28 },
+    legend: { type: 'plain', top: 0, selected: hidden, itemGap: 8, textStyle: { fontSize: 11 } },
+    grid: { left: 48, right: 16, top: series.length > 6 ? 58 : 34, bottom: opts.zoom ? 56 : 28 },
     xAxis: { type: 'category', data: dates, boundaryGap: false },
     yAxis: { type: 'value', axisLabel: { formatter: (v: number) => `${v}%` }, max: opts.percent ? 100 : undefined },
     dataZoom: opts.zoom ? [{ type: 'inside' }, { type: 'slider' }] : [{ type: 'inside' }],

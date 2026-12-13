@@ -173,7 +173,7 @@ export function api(w: Warehouse) {
 
   // ---------- Daily brief: what changed versus the previous IVV session ----------
   r.get('/daily', (req, res) => {
-    const t = Math.max(1, w.snap(qs(req, 'date'))), tp = t - 1;
+    const asked = w.snap(qs(req, 'date')), t = Math.max(1, asked), tp = t - 1;
     const c0 = w.calSnap(w.dates[tp]), c1 = w.calSnap(w.dates[t]);
     const h = w.days[t], hp = w.days[tp];
     const prevW = new Map<number, number>();
@@ -183,15 +183,20 @@ export function api(w: Warehouse) {
       const sid = h.sid[k];
       if (w.securities.get(sid)?.asset_class !== EQUITY || w.instrumentLines.has(sid)) continue;
       const row = holdingRow(t, k), wPrev = prevW.get(w.canon(sid));
-      const ret = c0 >= 0 && c1 >= 0 ? w.secReturn(sid, c0, c1) : null;
+      let ret = c0 >= 0 && c1 >= 0 ? w.secReturn(sid, c0, c1) : null, src = ret == null ? null : 'yahoo';
+      if (ret == null) {
+        // Fallback for names without a verified Yahoo series: IVV's own price change (price return, no dividends).
+        const kp = hp.sid.findIndex(x => w.canon(x) === w.canon(sid));
+        if (kp >= 0 && hp.price[kp] > 0 && h.price[k] > 0) { ret = h.price[k] / hp.price[kp] - 1; src = 'ivv'; }
+      }
       // contribution to the reconstructed index move: previous weight x return (in percentage points)
-      rows.push({ ...row, ret: ret == null ? null : r6(ret), weight_prev: wPrev == null ? null : r6(wPrev), weight_change: wPrev == null ? null : r6((row.weight ?? 0) - wPrev), contribution: ret == null || wPrev == null ? null : r6(wPrev * ret) });
+      rows.push({ ...row, ret: ret == null ? null : r6(ret), ret_source: src, weight_prev: wPrev == null ? null : r6(wPrev), weight_change: wPrev == null ? null : r6((row.weight ?? 0) - wPrev), contribution: ret == null || wPrev == null || src !== 'yahoo' ? null : r6(wPrev * ret) });
     }
     const ev = w.changes.find(c => c.date === w.dates[t]);
     const name = (s: number) => ({ security_id: s, ticker: w.ticker(s), name: w.latestAttr.get(s)?.name ?? null });
     const withRet = rows.filter(x => x.ret != null);
     res.json({
-      date: w.dates[t], prev: w.dates[tp], indexReturn: r6(w.indexRet[t]), coverage: r6(w.indexCov[t]),
+      date: w.dates[t], prev: w.dates[tp], firstSessionAsked: asked === 0 ? w.dates[0] : null, indexReturn: r6(w.indexRet[t]), coverage: r6(w.indexCov[t]),
       breadth: { up: withRet.filter(x => x.ret! > 0).length, down: withRet.filter(x => x.ret! < 0).length, flat: withRet.filter(x => x.ret === 0).length },
       sectors: w.sectors.filter(s => s !== 'Other' && s !== 'Unknown').map(s => ({ sector: s, ret: r6(w.sectorRet.get(s)![t]), weight: r6(w.sectorWeights.get(s)![t]), weightChange: r6(w.sectorWeights.get(s)![t] - w.sectorWeights.get(s)![tp]) })),
       rows, entered: (ev?.added ?? []).map(name), left: (ev?.removed ?? []).map(name), idChanges: (ev?.idChanges ?? []).map(x => ({ from: name(x.from), to: name(x.to) })),
