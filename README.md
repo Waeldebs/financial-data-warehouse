@@ -90,3 +90,29 @@ View: `security_daily_prices` (security -> verified listing -> daily rows, with
 Audit follow-up, stale-snapshot rule, weight methodology and open issues:
 [`docs/AUDIT_FOLLOWUP.md`](docs/AUDIT_FOLLOWUP.md).
 
+
+### S&P 500 futures, constant 1-month maturity (view `sp500_futures_1m`)
+E-mini S&P 500 futures (ES) expire quarterly, so on most days no contract has exactly one
+month left. The view gives one price per S&P 500 session at a constant 30-day maturity.
+
+```bash
+python scripts/sp500_futures.py            # load / refresh (idempotent; run daily)
+python scripts/sp500_futures.py --check    # validation stats
+```
+
+- **Inputs (Yahoo)**: `ES=F` front-month future, `^GSPC` index, `IVV` distributions
+  (trailing 12-month dividend yield `q`) in `daily_prices`/`corporate_actions`; `^IRX`
+  13-week T-bill yield (rate `r`, can be negative) in `daily_rates`. ES contract calendar in
+  `futures_contracts` (final settlement = third Friday, or the day before on a holiday).
+- **Method**: `price_1m = F_front * exp((r - q) * (30 - tau) / 365)`, tau = calendar days to
+  the front contract's final settlement: the traded price moved along the carry curve to
+  30 days. `ES=F` keeps the expiring contract through final settlement; that day's bar is
+  unreliable, so on those 31 days `price_1m` is the fair value `S * exp((r - q) * 30/365)`
+  (`method = 'fair_value_expiry_day'`).
+- **Validation (2019-2026)**: `price_1m` vs fair value: median +3.5 bp, median |gap| 5 bp,
+  p95 20 bp. ES-implied carry runs ~0.5%/yr above T-bill minus dividends (futures financing
+  is above T-bills). Against true interpolation between `ES=F` and `ESZ26` (Jun-Sep 2026,
+  62 days): median gap 3 bp, max 16 bp.
+- **Limits**: Yahoo's futures close is not synchronous with the 16:00 ET index close, which
+  adds noise to `implied_carry` (large in March 2020). Yahoo drops expired contracts, so
+  listed contracts (`ESZ26.CME`, ...) are stored from now on for real interpolation later.
