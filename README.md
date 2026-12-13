@@ -38,8 +38,18 @@ python scripts/yahoo_prices.py --all                       # whole universe
   accepted only if Yahoo's close, un-adjusted for later splits, matches IVV's own price
   on >= 90% of shared dates (within 1%). This handles ticker changes (FB -> META) and
   rejects reused tickers (e.g. `PARA` now returns a different price history).
+- **Renamed companies**: if a security's own tickers fail, tickers of securities IVV
+  reported under the same company name are tried (BBT -> TFC, FLT -> CPAY).
 - **Delisted names** Yahoo no longer serves (TWTR, ATVI, ...) are recorded as
-  `not_found` in `security_price_map` and retried only with `--remap`.
+  `not_found` (or `mismatch` when Yahoo keeps only a 1-day stub) in `security_price_map`,
+  with IVV days, missing days and >1% discrepancy days. Retry them with `--retry-missing`.
+  Their IVV prices stay available, unmixed, in the view `ivv_security_prices`;
+  `price_vs_ivv` compares the two sources day by day (split-aware).
+- **Storage guard**: the loader checks the database size every 25 securities and stops
+  above `--max-db-mb` (default 450). Mappings are saved every 10 securities, so an
+  interrupted run resumes where it stopped.
+- **Spin-offs**: Yahoo books spin-offs as fractional "splits" (GE 1.04, 1.281, 1.253).
+  Do not use `stock_splits` to adjust share counts without checking the ratio.
 - **Listings, not securities**: prices are stored once per Yahoo listing
   (`price_series`). Several securities can share one (ISIN changes: GE 2021, XOM 2026).
 - **Incremental**: mapped securities fetch only the last 10 days. If any overlapping

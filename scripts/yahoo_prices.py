@@ -60,17 +60,30 @@ def get_all(s, path, params):
 
 
 def load_universe(s):
-    """security_id -> as-reported tickers, most recent first (equities only)."""
+    """Return (security_id -> as-reported tickers, most recent first;
+    security_id -> successor tickers). Successors are the tickers of other securities
+    that IVV reported under the same company name (e.g. BB&T's old ISIN was already
+    named TRUIST FINANCIAL CORP, whose later security trades as TFC). They are only
+    tried after the security's own tickers, and still have to pass the price check."""
     rows = get_all(s, "/rest/v1/security_attributes", {
-        "select": "security_id,ticker,last_seen,securities!inner(asset_class)",
+        "select": "security_id,ticker,name,last_seen,securities!inner(asset_class)",
         "securities.asset_class": "eq.Equity", "ticker": "not.is.null",
         "order": "security_id,last_seen.desc"})
     uni: dict[int, list[str]] = {}
+    by_name: dict[str, list[tuple[str, int, str]]] = {}
     for r in rows:
         t = uni.setdefault(r["security_id"], [])
         if r["ticker"] not in t:
             t.append(r["ticker"])
-    return uni
+        if r["name"]:
+            by_name.setdefault(r["name"].upper(), []).append((r["last_seen"], r["security_id"], r["ticker"]))
+    succ: dict[int, list[str]] = {}
+    for lst in by_name.values():
+        for _, sid, _ in lst:
+            for last_seen, other, tk in sorted(lst, reverse=True):
+                if other != sid and tk not in uni[sid] and tk not in succ.setdefault(sid, []):
+                    succ[sid].append(tk)
+    return uni, succ
 
 
 def ivv_prices(s, fund_id, security_id):
@@ -183,13 +196,14 @@ def main() -> int:
     ap.add_argument("--end", type=dt.date.fromisoformat, default=dt.date.today())
     ap.add_argument("--overlap", type=int, default=10, help="days re-fetched on incremental runs")
     ap.add_argument("--full", action="store_true")
-    ap.add_argument("--remap", action="store_true")
+    ap.add_argument("--remap", action="store_true", help="re-resolve every security")
+    ap.add_argument("--retry-missing", action="store_true", help="re-resolve only not_found / mismatch")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--max-db-mb", type=float, default=450, help="stop before the DB exceeds this size")
     a = ap.parse_args()
 
     s = session()
-    uni = load_universe(s)
+    uni, succ = load_universe(s)
     if a.tickers:
         want = {x.strip().upper() for x in a.tickers.split(",")}
         norm = {yahoo_symbol(w) for w in want}
@@ -246,7 +260,7 @@ def main() -> int:
         cache.clear()                   # bound memory; shared listings are simply refetched
         m = maps.get(sec_id)
         # 1. already mapped: incremental update of its listing
-        if m and m["status"] == "verified" and not a.remap and m.get("price_series"):
+        if m and m["status"] == "verified" and not (a.remap or a.retry_missing) and m.get("price_series"):
             sym = m["price_series"]["symbol"]
             if sym in done:
                 return None
@@ -261,20 +275,33 @@ def main() -> int:
             print(f"  {sec_id}: {sym} {'full' if need_full else 'incremental'} {len(got[1])} rows", flush=True)
             return None
 
-        if m and not a.remap:
-            return None                 # known not_found / mismatch: retried only with --remap
+        if m and m["status"] == "verified" and a.retry_missing:
+            return None
+        if m and not (a.remap or a.retry_missing):
+            return None                 # known not_found / mismatch: retried with --retry-missing
         # 2. resolve symbol against IVV's own prices
         ivv = ivv_prices(s, fund_id, sec_id)
         tried, best = [], None
-        for t in tickers:
+        for t in tickers + succ.get(sec_id, []):
             sym = yahoo_symbol(t)
             if not sym or sym in tried:
                 continue
             tried.append(sym)
             got = load_full(sym)
+            if got is None:             # may be a transient Yahoo error: ask once more
+                time.sleep(2)
+                got = cache[sym] = fetch(sym, a.start, a.end)
             if got is None:
                 continue
             st = match_stats(got[1], got[2], ivv, calendar)
+            if st["n"] < 0.5 * st["ivv_days"]:
+                # Yahoo occasionally returns a truncated history: ask once more
+                time.sleep(2)
+                again = fetch(sym, a.start, a.end)
+                if again is not None:
+                    st2 = match_stats(again[1], again[2], ivv, calendar)
+                    if st2["n"] > st["n"]:
+                        got, st = cache.__setitem__(sym, again) or again, st2
             cand = {"sym": sym, "ticker": t, "got": got} | st
             if st["n"] >= MIN_OVERLAP and st["pct"] >= MIN_MATCH_PCT:
                 best = cand | {"ok": True}
