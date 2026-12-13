@@ -55,15 +55,17 @@ prices in `ivv_security_prices` (issue #3).
 
 View `sp500_futures_1m`, loader `scripts/sp500_futures.py`.
 
-- `price_1m = F_front x exp((r - q) x (30 - tau) / 365)`
+- `price_1m = F_front x exp(market_carry x (30 - tau) / 365)` (since PR 21)
   - `F_front`: Yahoo `ES=F` front-month E-mini close.
   - `tau`: calendar days to the front contract's final settlement (third Friday of Mar/Jun/Sep/Dec, or the
-    Thursday before when that Friday is a holiday).
-  - `r`: 13-week T-bill yield (`^IRX`, table `daily_rates`); `q`: IVV trailing 12-month dividend yield.
-- On the 31 final-settlement days `ES=F` is unreliable, so the fair value `S x exp((r - q) x 30/365)` from the
+    business day before when that Friday is an exchange holiday: Good Friday, Juneteenth observed).
+  - `market_carry`: mean ES-implied carry over the last 60 sessions with `tau >= 30` (no look-ahead, clipped).
+- Model columns are kept for comparison: `r` = 13-week T-bill (`^IRX`, table `daily_rates`), `q` = last 4
+  quarterly IVV payments / price. The T-bill model runs ~0.5%/yr below the market carry (futures financing
+  is above T-bills), which is why it is not used for `price_1m`.
+- On final-settlement days `ES=F` still shows the expiring contract (bad bar), so a fair value from the
   `^GSPC` close is used (`method = 'fair_value_expiry_day'`).
-- Validation 2019-2026: vs fair value median +3.5 bp, p95 20 bp; vs true interpolation between two listed
-  contracts (Jun-Sep 2026) median 3 bp, max 16 bp.
+- Validation vs true interpolation between two listed contracts (Jun-Sep 2026): median 0.8 bp, max 8.5 bp.
 - Limits: Yahoo's futures close is not synchronous with the 16:00 ET index close. Yahoo drops expired
   contracts, so listed contracts (`ESZ26.CME`, ...) are stored from now on to allow real interpolation later.
 
