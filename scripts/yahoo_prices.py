@@ -95,7 +95,7 @@ def _f(x, nd=6):
 def fetch(symbol, start: dt.date, end: dt.date):
     """Return (meta, prices, actions) or None if Yahoo has no data. Deterministic:
     rows on/after `end` (e.g. today's unfinished session) are dropped."""
-    for attempt in range(3):
+    for attempt in range(6):
         try:
             t = yf.Ticker(symbol)
             df = t.history(start=start.isoformat(), end=end.isoformat(), interval="1d",
@@ -105,9 +105,9 @@ def fetch(symbol, start: dt.date, end: dt.date):
             msg = str(e).lower()
             if any(k in msg for k in ("delisted", "no data", "not found", "no timezone", "404")):
                 return None
-            if attempt == 2:
+            if attempt == 5:
                 raise
-            time.sleep(3 * (attempt + 1))
+            time.sleep(60 if "rate" in msg or "too many" in msg else 3 * (attempt + 1))
     if df is None or df.empty:
         return None
     meta = getattr(t, "history_metadata", {}) or {}
@@ -137,20 +137,40 @@ def changed(old, new, rel=1e-5):
     return abs(old - new) > rel * abs(old)
 
 
-def match_stats(prices, actions, ivv):
-    """Compare Yahoo close (un-adjusted for later splits) with IVV's reported price."""
+def match_stats(prices, actions, ivv, calendar):
+    """Compare Yahoo with IVV's reported (unadjusted) price on every day IVV held it.
+
+    Yahoo's close is split-adjusted (spin-offs too, which Yahoo books as splits), so it
+    is multiplied back by every later split ('split_unadjusted_close'). Dividends do
+    not affect Yahoo's close (only adj_close). As a fallback for listings Yahoo did not
+    adjust, the raw close is also tried ('raw_close'); the better basis is kept.
+    IVV days that were not trading days (iShares publishes on some holidays) are ignored.
+    """
     splits = sorted((a["d"], a["v"]) for a in actions if a["t"] == "split")
-    diffs = []
-    for p in prices:
-        ref = ivv.get(p["d"])
-        if ref is None:
-            continue
-        factor = math.prod(v for d, v in splits if d > p["d"])
-        diffs.append(abs(p["c"] * factor - ref) / ref)
-    if not diffs:
-        return 0, None, None
-    pct = 100 * sum(x <= TOL for x in diffs) / len(diffs)
-    return len(diffs), round(pct, 2), round(100 * statistics.median(diffs), 4)
+    by_day = {p["d"]: p["c"] for p in prices}
+    days = [d for d in sorted(ivv) if d in calendar]
+    best = None
+    for basis in ("split_unadjusted_close", "raw_close"):
+        diffs, missing = [], 0
+        for d in days:
+            c = by_day.get(d)
+            if c is None:
+                missing += 1
+                continue
+            f = math.prod(v for x, v in splits if x > d) if basis == "split_unadjusted_close" else 1.0
+            diffs.append(abs(c * f - ivv[d]) / ivv[d])
+        if not diffs:
+            res = {"n": 0, "pct": None, "med": None, "basis": basis, "ivv_days": len(days),
+                   "missing": missing, "disc": None}
+        else:
+            res = {"n": len(diffs), "pct": round(100 * sum(x <= TOL for x in diffs) / len(diffs), 2),
+                   "med": round(100 * statistics.median(diffs), 4), "basis": basis,
+                   "ivv_days": len(days), "missing": missing, "disc": sum(x > TOL for x in diffs)}
+        if best is None or (res["pct"] or 0) > (best["pct"] or 0):
+            best = res
+        if not splits:
+            break                       # both bases are identical
+    return best
 
 
 # --- main -------------------------------------------------------------------------------
@@ -165,6 +185,7 @@ def main() -> int:
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--remap", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--max-db-mb", type=float, default=450, help="stop before the DB exceeds this size")
     a = ap.parse_args()
 
     s = session()
@@ -181,6 +202,7 @@ def main() -> int:
     maps = {m["security_id"]: m for m in get_all(s, "/rest/v1/security_price_map", {
         "select": "security_id,status,price_series(symbol,last_date)", "source_id": f"eq.{src}"})}
 
+    calendar = {p["d"] for p in fetch("IVV", a.start, a.end)[1]}   # NYSE sessions, via the ETF itself
     done: dict[str, int | None] = {}  # symbol -> series_id loaded this run (None = no data)
     cache: dict[str, tuple | None] = {}
     stats = {"verified": 0, "not_found": 0, "mismatch": 0, "rows_sent": 0, "full": 0, "incremental": 0}
@@ -220,27 +242,27 @@ def main() -> int:
             return None, True
         return (meta, prices, actions), False
 
-    map_rows = []
-    for sec_id, tickers in sorted(uni.items()):
+    def process(sec_id, tickers):
+        cache.clear()                   # bound memory; shared listings are simply refetched
         m = maps.get(sec_id)
         # 1. already mapped: incremental update of its listing
         if m and m["status"] == "verified" and not a.remap and m.get("price_series"):
             sym = m["price_series"]["symbol"]
             if sym in done:
-                continue
+                return None
             got, need_full = (None, True) if a.full or not m["price_series"]["last_date"] else incremental(sym, m["price_series"]["last_date"])
             if need_full:
                 got = load_full(sym)
             if got is None:
                 print(f"  {sec_id}: {sym} returned no data (kept existing rows)", flush=True)
                 done[sym] = None
-                continue
+                return None
             done[sym] = ingest(sym, need_full, *got)
             print(f"  {sec_id}: {sym} {'full' if need_full else 'incremental'} {len(got[1])} rows", flush=True)
-            continue
+            return None
 
         if m and not a.remap:
-            continue                    # known not_found / mismatch: retried only with --remap
+            return None                 # known not_found / mismatch: retried only with --remap
         # 2. resolve symbol against IVV's own prices
         ivv = ivv_prices(s, fund_id, sec_id)
         tried, best = [], None
@@ -252,16 +274,21 @@ def main() -> int:
             got = load_full(sym)
             if got is None:
                 continue
-            n, pct, med = match_stats(got[1], got[2], ivv)
-            cand = {"sym": sym, "ticker": t, "n": n, "pct": pct, "med": med, "got": got}
-            if n >= MIN_OVERLAP and pct >= MIN_MATCH_PCT:
+            st = match_stats(got[1], got[2], ivv, calendar)
+            cand = {"sym": sym, "ticker": t, "got": got} | st
+            if st["n"] >= MIN_OVERLAP and st["pct"] >= MIN_MATCH_PCT:
                 best = cand | {"ok": True}
                 break
-            if best is None or (pct or 0) > (best["pct"] or 0):
+            if best is None or (st["pct"] or 0) > (best["pct"] or 0):
                 best = cand | {"ok": False}
 
         row = {"security_id": sec_id, "source_id": src, "tried_symbols": tried,
-               "checked_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+               "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+               "ivv_days": len([d for d in ivv if d in calendar])}
+        if best:
+            row |= {"match_basis": best["basis"], "missing_days": best["missing"], "discrepancy_days": best["disc"]}
+        else:
+            row |= {"match_basis": None, "missing_days": None, "discrepancy_days": None}
         if best and best["ok"]:
             if best["sym"] not in done:
                 done[best["sym"]] = ingest(best["sym"], True, *best["got"])
@@ -274,16 +301,43 @@ def main() -> int:
             row |= {"status": "not_found", "series_id": None, "matched_ticker": None,
                     "overlap_days": None, "match_pct": None, "median_diff_pct": None}
         stats[row["status"]] += 1
-        map_rows.append(row)
         print(f"  {sec_id} {'/'.join(tickers)}: {row['status']} {best['sym'] if best else ''} "
               f"overlap={row['overlap_days']} match={row['match_pct']}% med={row['median_diff_pct']}%", flush=True)
+        return row
 
-    if map_rows and not a.dry_run:
-        for i in range(0, len(map_rows), 500):
+
+    def flush(rows):
+        if rows and not a.dry_run:
             call(s, "POST", "/rest/v1/security_price_map", params={"on_conflict": "security_id,source_id"},
-                 json=map_rows[i:i + 500], headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+                 json=rows, headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+        rows.clear()
+
+    map_rows, errors, stopped = [], [], False
+    for i, (sec_id, tickers) in enumerate(sorted(uni.items()), 1):
+        try:
+            row = process(sec_id, tickers)
+        except Exception as e:  # noqa: BLE001  isolate failures; unsaved securities retry next run
+            errors.append((sec_id, str(e)[:200]))
+            print(f"  {sec_id} ERROR {str(e)[:200]}", flush=True)
+            continue
+        if row:
+            map_rows.append(row)
+        if len(map_rows) >= 10:
+            flush(map_rows)             # saved progress: a rerun resumes after these
+        if i % 25 == 0:
+            mb = call(s, "POST", "/rest/v1/rpc/warehouse_db_bytes", json={}).json() / 2**20
+            print(f"[{i}/{len(uni)}] db={mb:.1f} MB " + " ".join(f"{k}={v}" for k, v in stats.items()), flush=True)
+            if mb > a.max_db_mb:
+                print(f"STOP: database {mb:.1f} MB exceeds --max-db-mb {a.max_db_mb}", flush=True)
+                stopped = True
+                break
+    flush(map_rows)
+    mb = call(s, "POST", "/rest/v1/rpc/warehouse_db_bytes", json={}).json() / 2**20
+    print(f"db={mb:.1f} MB errors={len(errors)}")
+    for e in errors:
+        print("ERROR", *e)
     print(" ".join(f"{k}={v}" for k, v in stats.items()))
-    return 0
+    return 1 if errors or stopped else 0
 
 
 if __name__ == "__main__":
