@@ -68,7 +68,7 @@ const actions = await getAll<any>('corporate_actions?select=series_id,ex_date,ac
 const tickerHist = await getAll<any>('security_ticker_history?select=security_id,ticker,first_seen,last_seen&order=security_id,first_seen');
 const funds = await getAll<any>('funds?select=*&order=fund_id');
 const sources = await getAll<any>('data_sources?select=*&order=source_id');
-const tables = ['fund_holdings', 'daily_prices', 'corporate_actions', 'securities', 'security_attributes', 'fund_holding_dates', 'price_series', 'security_price_map'];
+const tables = ['sp500_futures_1m', 'fund_holdings', 'daily_prices', 'corporate_actions', 'securities', 'security_attributes', 'fund_holding_dates', 'price_series', 'security_price_map'];
 const counts = Object.fromEntries(await Promise.all(tables.map(async t => [t, await count(t).catch(() => null)])));
 const dbBytes = await rpc<number>('warehouse_db_bytes').catch(() => null);
 
@@ -76,7 +76,7 @@ const meta = {
   exportedAt: new Date().toISOString(), dates: w.dates, cal: w.cal,
   securities: secIds.map(s => w.securities.get(s)), attributes: attrIds.map(a => w.attributes.get(a)),
   priceMap: [...w.priceMap.values()], series: [...w.series.values()], ledger: w.ledger.map(({ raw_sha256, ...l }) => l),
-  totals, actions, tickerHistory: tickerHist, funds, sources, counts, dbBytes,
+  totals, actions, tickerHistory: tickerHist, funds, sources, counts, dbBytes, futures: w.futures,
 };
 fs.writeFileSync(path.join(out, 'meta.json.gz'), zlib.gzipSync(JSON.stringify(meta), { level: 9 }));
 fs.writeFileSync(path.join(out, 'holdings.bin.gz'), zlib.gzipSync(hw.bytes(), { level: 9 }));

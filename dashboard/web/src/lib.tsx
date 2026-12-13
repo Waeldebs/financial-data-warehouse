@@ -61,7 +61,7 @@ export const fmt = {
 export const cls = (x: number | null | undefined) => (x == null || !Number.isFinite(x) || x === 0 ? '' : x > 0 ? 'up' : 'down');
 
 // ---------------- Global state (synchronised with the URL hash) ----------------
-export type Page = 'overview' | 'daily' | 'composition' | 'sectors' | 'stock' | 'quality' | 'raw';
+export type Page = 'overview' | 'daily' | 'futures' | 'risk' | 'composition' | 'sectors' | 'stock' | 'quality' | 'raw';
 export interface AppState {
   page: Page; start: string; end: string; date: string; sector: string | null; sid: number | null; compare: number[]; dateB: string | null; table: string | null;
 }
@@ -76,7 +76,7 @@ function parseHash(meta: Meta): AppState {
   const p = new URLSearchParams(qstr ?? '');
   const lastYear = meta.dates.find(d => d >= shiftYears(meta.last, -1)) ?? meta.first;
   return {
-    page: (['overview', 'daily', 'composition', 'sectors', 'stock', 'quality', 'raw'].includes(page) ? page : 'overview') as Page,
+    page: (['overview', 'daily', 'futures', 'risk', 'composition', 'sectors', 'stock', 'quality', 'raw'].includes(page) ? page : 'overview') as Page,
     ...(() => { const a = p.get('start') ?? lastYear, b = p.get('end') ?? meta.last; return a > b ? { start: b, end: a } : { start: a, end: b }; })(), date: p.get('date') ?? meta.last,
     sector: p.get('sector'), sid: p.get('sid') ? Number(p.get('sid')) : null,
     compare: (p.get('compare') ?? '').split(',').filter(Boolean).map(Number), dateB: p.get('dateB'), table: p.get('table'),

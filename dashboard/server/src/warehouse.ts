@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { get, getAll, pool, Row } from './rest.ts';
-import { WarehouseCore, CacheFile, DayHoldings, Security, Attribute, PriceMap, Series, Ledger } from './core.ts';
+import { WarehouseCore, CacheFile, DayHoldings, Security, Attribute, PriceMap, Series, Ledger, FuturesRow } from './core.ts';
 export * from './core.ts';
 
 const CACHE_DIR = process.env.DASHBOARD_CACHE_DIR ?? path.resolve(import.meta.dirname, '../../.cache');
@@ -23,13 +23,15 @@ export class Warehouse extends WarehouseCore {
     try {
       const cache = readCache();
       say('reference tables');
-      const [secs, attrs, pmap, series, ledger] = await Promise.all([
+      const [secs, attrs, pmap, series, ledger, futures] = await Promise.all([
         getAll<Security>('securities?select=security_id,security_key,isin,cusip,sedol,asset_class,security_type&order=security_id'),
         getAll<Attribute>('security_attributes?select=attribute_id,security_id,ticker,name,sector,exchange,country,currency,first_seen,last_seen&order=attribute_id'),
         getAll<PriceMap>('security_price_map?select=security_id,series_id,status,matched_ticker,tried_symbols,overlap_days,match_pct,median_diff_pct,ivv_days,missing_days,discrepancy_days,reason,match_method,checked_at&source_id=eq.2&order=security_id'),
         getAll<Series>('price_series?select=series_id,symbol,currency,exchange,first_date,last_date,row_count,last_fetched_at&order=series_id'),
         getAll<Ledger>(`fund_holding_dates?select=as_of_date,status,row_count,weight_sum,is_session,raw_sha256,loaded_at,fetched_at&fund_id=eq.${FUND_ID}&order=as_of_date`),
+        getAll<FuturesRow>('sp500_futures_1m?select=*&order=trade_date').catch(() => [] as FuturesRow[]),
       ]);
+      this.futures = futures;
       const securities = new Map(secs.map(s => [s.security_id, s]));
       const attributes = new Map(attrs.map(a => [a.attribute_id, a]));
       const priceMap = new Map(pmap.map(p => [p.security_id, p]));

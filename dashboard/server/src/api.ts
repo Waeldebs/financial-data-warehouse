@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import { WarehouseCore as Warehouse, EQUITY } from './core.ts';
+import { riskReport, rolling, moments, Bench, ANN } from './risk.ts';
 import { get, getAll, getPage, count, rpc, Row } from './rest.ts';
 
 const WEIGHT_NOTE = 'IVV proxy weights: iShares Core S&P 500 ETF holdings (units x price / fund total). Not official S&P Dow Jones index weights.';
@@ -199,6 +200,76 @@ export function api(w: Warehouse) {
   });
 
   // ---------- Composition ----------
+  // ---------------- S&P 500 1-month futures and risk ----------------
+  const FUT_NOTE = 'Constant 1-month-maturity S&P 500 futures (view sp500_futures_1m): ES front-month close (Yahoo ES=F) carried to 30 days with carry r - q (r from 13-week T-bill ^IRX, q = IVV trailing 12m dividend yield). On final-settlement days the series is the 30-day fair value. A synthetic constant-maturity price, not a traded contract.';
+  const benches = () => {
+    const f = w.futuresOnSessions('price_1m'), s = w.futuresOnSessions('spx_close');
+    const toRet = (p: Float64Array) => { const r = new Float64Array(p.length).fill(NaN); for (let t = 1; t < p.length; t++) if (p[t] > 0 && p[t - 1] > 0) r[t] = p[t] / p[t - 1] - 1; return r; };
+    const out: Record<string, Bench> = {
+      index: { key: 'index', label: 'IVV proxy index (TR)', ret: w.indexRet, note: INDEX_NOTE },
+    };
+    if (w.futures.length) {
+      out.futures = { key: 'futures', label: 'S&P 500 1M futures', ret: toRet(f), note: FUT_NOTE };
+      out.spx = { key: 'spx', label: 'S&P 500 index (^GSPC, price)', ret: toRet(s), note: 'Official S&P 500 price index close from Yahoo (^GSPC), no dividends.' };
+    }
+    return out;
+  };
+
+  r.get('/futures', (req, res) => {
+    if (!w.futures.length) return res.status(404).json({ error: 'futures series not loaded (view sp500_futures_1m)' });
+    const [t0, t1] = range(req);
+    const d0 = w.dates[t0], d1 = w.dates[t1];
+    const rows = w.futures.filter(x => x.trade_date >= d0 && x.trade_date <= d1);
+    const B = benches(), win = Math.max(10, Math.min(252, Number(qs(req, 'window')) || 63));
+    const fr = B.futures.ret.subarray(t0 + 1, t1 + 1), ir = w.indexRet.subarray(t0 + 1, t1 + 1), sr = B.spx.ret.subarray(t0 + 1, t1 + 1);
+    const mFI = moments(ir, fr), mFS = moments(sr, fr);
+    // tracking difference of futures vs proxy TR index, session by session
+    const te = (() => { const d: number[] = []; for (let i = 0; i < fr.length; i++) if (Number.isFinite(fr[i]) && Number.isFinite(ir[i])) d.push(fr[i] - ir[i]); const m = d.reduce((a, x) => a + x, 0) / (d.length || 1); return Math.sqrt(d.reduce((a, x) => a + (x - m) ** 2, 0) / Math.max(1, d.length - 1) * ANN); })();
+    const roll = rolling(ir, fr, win);
+    const cum = (rr: ArrayLike<number>) => { let l = 1; for (let i = 0; i < rr.length; i++) if (Number.isFinite(rr[i])) l *= 1 + rr[i]; return l - 1; };
+    const first = rows[0], last = rows[rows.length - 1];
+    // index proxy level on the futures dates, rebased to the first futures price
+    const lvl: Record<string, number> = {}; let L = 1;
+    for (let t = t0; t <= t1; t++) { if (t > t0 && Number.isFinite(w.indexRet[t])) L *= 1 + w.indexRet[t]; lvl[w.dates[t]] = L; }
+    let lastL = 1;
+    const ic = rows.filter(x => x.implied_carry != null && (x.tau_days ?? 0) >= 5).map(x => x.implied_carry!).sort((a, b) => a - b);
+    res.json({
+      start: d0, end: d1, window: win, note: FUT_NOTE, indexNote: INDEX_NOTE,
+      kpi: {
+        price: last?.price_1m, spx: last?.spx_close, front: last?.front_contract, frontPrice: last?.front_price, tau: last?.tau_days, date: last?.trade_date,
+        premium: last?.price_1m && last.spx_close ? r6(last.price_1m / last.spx_close - 1) : null,
+        carry: last?.carry, rate: last?.rate, divYield: last?.dividend_yield,
+        impliedCarryMedian: ic.length ? r6(ic[Math.floor(ic.length / 2)]) : null,
+        retFutures: r6(cum(fr)), retIndexTR: r6(cum(ir)), retSpx: r6(cum(sr)),
+        volFutures: r6(Math.sqrt(mFI.vy * ANN)), volIndex: r6(Math.sqrt(mFI.vx * ANN)), varianceFutures: r6(mFI.vy * ANN),
+        corrIndex: r6(mFI.corr), betaIndex: r6(mFI.beta), corrSpx: r6(mFS.corr), betaSpx: r6(mFS.beta), covIndex: r6(mFI.cov * ANN),
+        trackingError: r6(te), n: mFI.n,
+      },
+      series: rows.map(x => {
+        const l = lvl[x.trade_date]; if (l != null) lastL = l;
+        return {
+          date: x.trade_date, price: x.price_1m, spx: x.spx_close, front: x.front_price, fair: x.fair_value_1m, contract: x.front_contract, tau: x.tau_days, method: x.method,
+          indexProxy: first?.price_1m ? r6(first.price_1m * (l ?? lastL)) : null,
+          basisPts: x.front_price != null && x.spx_close != null ? r6(x.front_price - x.spx_close) : null,
+          premium1m: x.price_1m && x.spx_close ? r6(x.price_1m / x.spx_close - 1) : null,
+          fairPremium: x.fair_value_1m && x.spx_close ? r6(x.fair_value_1m / x.spx_close - 1) : null,
+          richCheap: x.price_1m && x.fair_value_1m && x.spx_close ? r6((x.price_1m - x.fair_value_1m) / x.spx_close) : null,
+          rate: x.rate, q: x.dividend_yield, carry: x.carry, impliedCarry: (x.tau_days ?? 0) >= 5 ? x.implied_carry : null,
+        };
+      }),
+      rolling: { dates: w.dates.slice(t0 + 1, t1 + 1), corr: roll.corr, beta: roll.beta, volFutures: rolling(fr, null, win).vol, volIndex: rolling(ir, null, win).vol },
+      rolls: [...new Map(rows.filter(x => x.front_contract).map(x => [x.front_contract!, { contract: x.front_contract!, finalSettlement: x.final_settlement }])).values()],
+    });
+  });
+
+  r.get('/risk', (req, res) => {
+    const [t0, t1] = range(req);
+    const B = benches(), key = qs(req, 'bench') ?? (B.futures ? 'futures' : 'index');
+    const bench = B[key] ?? B.index;
+    const win = Math.max(10, Math.min(252, Number(qs(req, 'window')) || 63));
+    res.json({ ...riskReport(w, bench, t0, t1, { top: 60, window: win }), benches: Object.values(B).map(b => ({ key: b.key, label: b.label })) });
+  });
+
   r.get('/composition', (req, res) => {
     const t = w.snap(qs(req, 'date'));
     const h = w.days[t];
@@ -356,6 +427,7 @@ export function api(w: Warehouse) {
     security_daily_prices: { order: 'security_id,trade_date.desc', big: true },
     price_vs_ivv: { order: 'security_id,trade_date.desc', big: true },
     ivv_security_prices: { order: 'security_id,trade_date.desc', big: true },
+    sp500_futures_1m: { order: 'trade_date.desc' },
     corporate_actions: { order: 'ex_date.desc' },
     securities: { order: 'security_id' },
     security_attributes: { order: 'attribute_id' },

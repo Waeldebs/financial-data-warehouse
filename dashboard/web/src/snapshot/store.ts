@@ -4,7 +4,7 @@ import { Reader } from '../../../server/src/codec.ts';
 
 export interface SnapshotMeta {
   exportedAt: string; dates: string[]; cal: string[]; securities: any[]; attributes: any[]; priceMap: any[]; series: any[]; ledger: any[];
-  totals: number[]; actions: any[]; tickerHistory: any[]; funds: any[]; sources: any[]; counts: Record<string, number | null>; dbBytes: number | null;
+  totals: number[]; actions: any[]; tickerHistory: any[]; funds: any[]; sources: any[]; counts: Record<string, number | null>; dbBytes: number | null; futures?: any[];
 }
 export const snap: { w: WarehouseCore; meta: SnapshotMeta | null; ohlcv: Promise<void> | null; progress: string } = { w: new WarehouseCore(), meta: null, ohlcv: null, progress: '' };
 
@@ -35,6 +35,7 @@ export async function loadSnapshot() {
   w.priceMap = new Map(meta.priceMap.map(p => [p.security_id, p]));
   w.series = new Map(meta.series.map(s => [s.series_id, s]));
   w.ledger = meta.ledger;
+  w.futures = meta.futures ?? [];
   w.dates = meta.dates; w.dateIdx = new Map(meta.dates.map((d, i) => [d, i]));
 
   // holdings: per-security runs -> per-date columns
