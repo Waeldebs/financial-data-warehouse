@@ -1,6 +1,93 @@
 # Financial data warehouse
 
-Supabase (Postgres) storage, Python ingestion scripts, SQL migrations.
+A free-tier research warehouse for the S&P 500: daily IVV holdings since 2019, daily prices,
+SEC filings and a 1-month S&P 500 futures series, plus an interactive dashboard. Everything needed
+to rebuild and continue the project is in this repository; only the data lives in Supabase.
+
+## Architecture
+
+```
+iShares IVV JSON ──> scripts/ishares_fetch.py ──> data/raw (gz) ──> scripts/ishares_load.py ─┐
+Yahoo (yfinance) ──> scripts/yahoo_prices.py, scripts/sp500_futures.py ──────────────────────┼─> Supabase Postgres
+SEC EDGAR ───────> scripts/sec_edgar.py ─────────────────────────────────────────────────────┘   (+ Storage bucket `raw`)
+                                                                                                   │ read-only REST
+                                                            dashboard/ (Node API + React/ECharts) <┘ ──> Claude artifact (static snapshot)
+```
+
+| Folder | Contents |
+|---|---|
+| `scripts/` | Python loaders (idempotent, resumable) |
+| `supabase/migrations/` | full schema, functions and views, in order; apply to a new project to recreate it |
+| `supabase/tests/` | read-only SQL validation queries |
+| `dashboard/` | S&P 500 Intelligence Dashboard ([README](dashboard/README.md)) |
+| `tests/` | unit tests and `run.sh` for every check ([README](tests/README.md)) |
+| `docs/` | methods and decisions ([METHODS](docs/METHODS.md)), [Claude app](docs/CLAUDE_APP.md), [SEC EDGAR](docs/SEC_EDGAR.md), [audit follow-up](docs/AUDIT_FOLLOWUP.md), [news plan](docs/plans/news-ingestion-plan.md), audit and review [reports](docs/reports/) |
+
+## Data sources
+
+| Source | Data | Access |
+|---|---|---|
+| iShares (BlackRock) product-data API | IVV daily holdings 2019-01-02 on (~1.01M rows) | free, no key |
+| Yahoo Finance via `yfinance` | daily OHLC, adjusted close, dividends, splits; `ES=F`, `^GSPC`, `^IRX` | free, unofficial |
+| SEC EDGAR | filings (8-K, 10-K, 10-Q, ...) per CIK | free, contact User-Agent required |
+
+## Quick start
+
+```bash
+git clone https://github.com/Waeldebs/financial-data-warehouse && cd financial-data-warehouse
+cp .env.example .env          # fill in; never commit it
+set -a; . ./.env; set +a      # scripts read plain environment variables
+pip install -r requirements.txt
+./tests/run.sh                # offline unit tests
+```
+
+New Supabase project: apply `supabase/migrations/*.sql` in filename order (Supabase CLI `supabase db push`
+or the SQL editor), then run the loaders below in order: holdings, prices, futures, SEC.
+
+### Secrets (environment variables, see `.env.example`)
+
+| Variable | Used by |
+|---|---|
+| `SUPABASE_URL` | all loaders and the dashboard |
+| `SUPABASE_SECRET_KEY` | Python loaders (secret / service_role key, writes) |
+| `SUPABASE_KEY` | dashboard server (read access is enough; never sent to the browser) |
+| `SEC_USER_AGENT` | `scripts/sec_edgar.py` ("Name email", SEC rule) |
+| `DATABASE_URL` | `tests/run.sh sql` only |
+
+No key, password or personal address is committed. In Claude cloud sessions the proxy injects the
+Supabase key, so these can stay dummy values there.
+
+### Loaders
+
+```bash
+python scripts/ishares_fetch.py --fund IVV --start 2019-01-01 && python scripts/ishares_load.py --fund IVV --upload-raw
+python scripts/yahoo_prices.py --all                 # or --tickers AAPL,META; --retry-missing
+python scripts/sp500_futures.py                      # --check for validation stats
+python scripts/sec_edgar.py map && python scripts/sec_edgar.py fetch
+```
+
+### Dashboard
+
+```bash
+cd dashboard && npm install && npm run build && npm start   # http://localhost:8787
+```
+
+The Claude app version is a static snapshot of the same code: [docs/CLAUDE_APP.md](docs/CLAUDE_APP.md).
+
+## Known issues
+
+Open items are GitHub issues:
+[#3](https://github.com/Waeldebs/financial-data-warehouse/issues/3) 99 IVV securities without Yahoo prices,
+[#4](https://github.com/Waeldebs/financial-data-warehouse/issues/4) 23 unverifiable split events,
+[#5](https://github.com/Waeldebs/financial-data-warehouse/issues/5) Yahoo pre-listing filler rows,
+[#6](https://github.com/Waeldebs/financial-data-warehouse/issues/6) 2 bad OHLC rows,
+[#7](https://github.com/Waeldebs/financial-data-warehouse/issues/7) weak identity check for short holdings,
+[#8](https://github.com/Waeldebs/financial-data-warehouse/issues/8) forced reload rewrites rows,
+[#9](https://github.com/Waeldebs/financial-data-warehouse/issues/9) 44 zero-price lines,
+[#10](https://github.com/Waeldebs/financial-data-warehouse/issues/10) slow `price_vs_ivv`,
+[#11](https://github.com/Waeldebs/financial-data-warehouse/issues/11) Yahoo is unofficial.
+Also: missing IVV source dates and stale holiday files ([METHODS](docs/METHODS.md#2-missing-and-stale-dates)),
+IVV weights are a proxy, and the Claude app snapshot does not auto-update.
 
 ## Datasets
 
@@ -90,6 +177,16 @@ View: `security_daily_prices` (security -> verified listing -> daily rows, with
 Audit follow-up, stale-snapshot rule, weight methodology and open issues:
 [`docs/AUDIT_FOLLOWUP.md`](docs/AUDIT_FOLLOWUP.md).
 
+
+| Table (other) | Grain |
+|---|---|
+| `security_cik`, `sec_cik_state` | security -> SEC CIK map (`ticker`/`name`/`manual`), per-CIK fetch state |
+| `sec_filings` | one row per SEC filing (form, dates, 8-K items, link); view `sec_filings_by_security` |
+| `news_articles`, `news_article_securities`, `news_fetch_log` | headline news (schema only, not loaded yet) |
+| `futures_contracts`, `daily_rates` | ES contract calendar; daily rates (`^IRX`); view `sp500_futures_1m` |
+| `fund_daily_totals` | fund total per date (weight denominator); views `fund_session_dates`, `yahoo_coverage_by_date`, `ivv_security_prices`, `price_vs_ivv` |
+
+Methods (weights, stale dates, split vs spin-off, futures): [`docs/METHODS.md`](docs/METHODS.md).
 
 ### S&P 500 futures, constant 1-month maturity (view `sp500_futures_1m`)
 E-mini S&P 500 futures (ES) expire quarterly, so on most days no contract has exactly one
