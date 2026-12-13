@@ -45,19 +45,20 @@ export function Futures() {
 
   const basis = useMemo(() => data && lines(dates, [
     { name: '1M futures premium to spot', data: ser.map(x => x.premium1m == null ? null : x.premium1m * 1e4) },
-    { name: 'Fair-value premium (r − q, 30 days)', data: ser.map(x => x.fairPremium == null ? null : x.fairPremium * 1e4), dashed: true },
+    { name: 'T-bill model fair premium (r − q, 30 days)', data: ser.map(x => x.fairPremium == null ? null : x.fairPremium * 1e4), dashed: true },
     { name: 'Front contract basis', data: ser.map(x => x.basisPts == null || !x.spx ? null : (x.basisPts / x.spx) * 1e4), dots: true },
   ], theme, { unit: v => `${v.toFixed(1)} bp`, axis: v => `${v.toFixed(0)}`, zero: true, marks }), [data, theme, marks]);
 
   const carry = useMemo(() => data && lines(dates, [
     { name: 'Rate r (13w T-bill)', data: ser.map(x => x.rate == null ? null : x.rate * 100) },
     { name: 'Dividend yield q', data: ser.map(x => x.q == null ? null : x.q * 100) },
-    { name: 'Carry r − q', data: ser.map(x => x.carry == null ? null : x.carry * 100) },
+    { name: 'Model carry r − q', data: ser.map(x => x.carry == null ? null : x.carry * 100) },
+    { name: 'Market carry (60-session mean, drives 1M price)', data: ser.map(x => x.marketCarry == null ? null : x.marketCarry * 100) },
     { name: 'Implied carry ln(F/S)/τ', data: ser.map(x => x.impliedCarry == null ? null : x.impliedCarry * 100), dots: true },
   ], theme, { unit: v => `${v.toFixed(2)}%`, axis: v => `${v.toFixed(1)}%`, zero: true }), [data, theme]);
 
   const rich = useMemo(() => data && lines(dates, [
-    { name: '1M futures minus fair value', data: ser.map(x => x.richCheap == null ? null : x.richCheap * 1e4), area: true },
+    { name: '1M futures minus model fair value', data: ser.map(x => x.richCheap == null ? null : x.richCheap * 1e4), area: true },
   ], theme, { unit: v => `${v.toFixed(1)} bp of spot`, axis: v => `${v.toFixed(0)}`, zero: true, marks }), [data, theme, marks]);
 
   const roll = data?.rolling;
@@ -78,9 +79,10 @@ export function Futures() {
     { key: 'spx', label: 'S&P 500', num: true, render: (r: any) => fmt.px(r.spx) },
     { key: 'front', label: 'Front close', num: true, render: (r: any) => fmt.px(r.front) },
     { key: 'premium1m', label: 'Premium', num: true, render: (r: any) => bp(r.premium1m) },
-    { key: 'fair', label: 'Fair value', num: true, render: (r: any) => fmt.px(r.fair) },
-    { key: 'richCheap', label: 'vs fair', num: true, render: (r: any) => <span className={cls(r.richCheap)}>{bp(r.richCheap)}</span> },
-    { key: 'carry', label: 'Carry r−q', num: true, render: (r: any) => pct(r.carry) },
+    { key: 'fair', label: 'Model fair value', num: true, render: (r: any) => fmt.px(r.fair) },
+    { key: 'richCheap', label: 'vs model', num: true, render: (r: any) => <span className={cls(r.richCheap)}>{bp(r.richCheap)}</span> },
+    { key: 'marketCarry', label: 'Market carry', num: true, render: (r: any) => pct(r.marketCarry) },
+    { key: 'carry', label: 'Model r−q', num: true, render: (r: any) => pct(r.carry) },
     { key: 'method', label: 'Method' },
   ];
 
@@ -96,8 +98,8 @@ export function Futures() {
       </div>
       <div className="c12 kpis">
         <Kpi label={`1M futures · ${k.date}`} value={fmt.px(k.price)} delta={`front ${k.front} ${fmt.px(k.frontPrice)} · ${k.tau}d to expiry`} />
-        <Kpi label="Premium to spot" value={bp(k.premium)} delta={`S&P 500 ${fmt.px(k.spx)} · fair carry ${pct(k.carry)} p.a.`} />
-        <Kpi label="Carry r − q" value={pct(k.carry)} delta={`r ${pct(k.rate)} · q ${pct(k.divYield)} · implied median ${pct(k.impliedCarryMedian)}`} />
+        <Kpi label="Premium to spot" value={bp(k.premium)} delta={`S&P 500 ${fmt.px(k.spx)} · priced at market carry ${pct(k.marketCarry ?? k.carry)} p.a.`} />
+        <Kpi label="Market carry" value={pct(k.marketCarry ?? k.carry)} delta={`model r − q ${pct(k.carry)} (r ${pct(k.rate)}, q ${pct(k.divYield)}) · implied median ${pct(k.impliedCarryMedian)}`} />
         <Kpi label="Period return" value={fmt.ret(k.retFutures)} cls={cls(k.retFutures)} delta={`S&P 500 price ${fmt.ret(k.retSpx)} · IVV proxy TR ${fmt.ret(k.retIndexTR)}`} />
         <Kpi label="Volatility · variance" value={pct(k.volFutures, 1)} delta={`annualised · variance ${k.varianceFutures?.toFixed(4)} · index ${pct(k.volIndex, 1)}`} />
         <Kpi label="Correlation to index" value={k.corrIndex?.toFixed(4) ?? '—'} delta={`beta ${k.betaIndex?.toFixed(3)} · tracking error ${pct(k.trackingError)} · ${k.n} sessions`} />
@@ -106,13 +108,13 @@ export function Futures() {
       <Card className="c12" title="Price" sub="index points · dotted lines = contract rolls · the IVV proxy index is rebased to the futures price at the period start" note={data.note}>
         <Chart option={price} height={380} group="fut" />
       </Card>
-      <Card className="c6" title="Basis and premium" sub="basis points of spot · the 1M premium follows the fair value r − q over 30 days">
+      <Card className="c6" title="Basis and premium" sub="basis points of spot · the 1M premium follows the market carry over 30 days">
         <Chart option={basis} height={300} group="fut" />
       </Card>
       <Card className="c6" title="Carry inputs" sub="annual rates · implied carry is noisy because futures and spot closes are not synchronous">
         <Chart option={carry} height={300} group="fut" />
       </Card>
-      <Card className="c4" title="Rich / cheap vs fair value" sub="1M futures minus fair value, bp of spot">
+      <Card className="c4" title="Market vs T-bill model" sub="1M futures minus T-bill model fair value, bp of spot · positive = market carry above r − q">
         <Chart option={rich} height={260} group="fut" />
       </Card>
       <Card className="c4" title={`Rolling volatility (${data.window}d)`} sub="annualised">
