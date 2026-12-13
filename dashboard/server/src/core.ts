@@ -24,6 +24,11 @@ export interface CacheFile {
   prices: Record<string, { fp: string; d: string[]; o: number[]; h: number[]; l: number[]; c: number[]; a: number[]; v: number[] }>;
 }
 
+export interface FuturesRow {
+  trade_date: string; price_1m: number | null; method: string; front_contract: string | null; final_settlement: string | null; tau_days: number | null;
+  front_price: number | null; spx_close: number | null; fair_value_1m: number | null; rate: number | null; dividend_yield: number | null;
+  carry: number | null; implied_carry: number | null; irx_discount_pct: number | null;
+}
 export const EQUITY = 'Equity';
 export class WarehouseCore {
   loadedAt = '';
@@ -65,6 +70,20 @@ export class WarehouseCore {
   members = new Map<number, number[]>();
   /** Warrants, rights, when-issued and contra lines: held by IVV but not index constituents. */
   instrumentLines = new Set<number>();
+
+  /** Constant 1-month-maturity S&P 500 futures series (view sp500_futures_1m), one row per S&P session. */
+  futures: FuturesRow[] = [];
+
+  /** A futures-view field on every IVV session date (last row on or before it; NaN when none). */
+  futuresOnSessions(field: 'price_1m' | 'spx_close' = 'price_1m') {
+    const out = new Float64Array(this.dates.length).fill(NaN);
+    let j = 0; const f = this.futures;
+    for (let t = 0; t < this.dates.length; t++) {
+      while (j + 1 < f.length && f[j + 1].trade_date <= this.dates[t]) j++;
+      if (f.length && f[j].trade_date <= this.dates[t] && f[j][field] != null) out[t] = f[j][field] as number;
+    }
+    return out;
+  }
 
   latestTicker = new Map<number, string>();
   latestAttr = new Map<number, Attribute>();
