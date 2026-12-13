@@ -1,0 +1,290 @@
+"""Daily prices, dividends and splits from Yahoo Finance (yfinance) for IVV securities.
+
+Universe: the equity securities already in the warehouse (every IVV constituent since
+2019, including those that left the index). For each security:
+
+1. Symbol resolution (first run, or --remap): the security's as-reported IVV tickers,
+   most recent first, are converted to Yahoo symbols (BRK.B / "BRK B" -> BRK-B) and
+   tried in order. A symbol is accepted only if Yahoo's close, un-adjusted for later
+   splits, matches IVV's own reported price on >= 90% of shared dates (within 1%).
+   This catches ticker changes (FB -> META), reused tickers and symbol-format quirks.
+   Securities with no matching symbol are recorded as not_found / mismatch.
+2. Load: one atomic call to ingest_price_series() per Yahoo listing. Several securities
+   can share a listing (ISIN changes such as GE 2021, XOM 2026); prices are stored once.
+3. Incremental runs: for an already-mapped security only the last --overlap days are
+   fetched. If any overlapping value changed (a new dividend or split re-bases Yahoo's
+   adjusted history) or a new corporate action appears, the full history is refetched.
+   Re-running is idempotent: unchanged rows are not rewritten.
+
+Env: SUPABASE_URL, SUPABASE_SECRET_KEY (the key may be omitted when a proxy injects it).
+
+Usage:
+    python scripts/yahoo_prices.py --tickers AAPL,META,BRK.B      # any historical IVV ticker
+    python scripts/yahoo_prices.py --all                          # whole universe
+    options: --start 2019-01-01  --end YYYY-MM-DD (exclusive, default today)
+             --full (refetch full history)  --remap (re-resolve symbols, retry missing)  --dry-run
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import math
+import statistics
+import sys
+import time
+
+import yfinance as yf
+
+yf.config.debug.hide_exceptions = False  # raise instead of printing, so failures are visible
+
+from ishares_load import call, session
+
+SOURCE = "yahoo"
+FUND = "IVV"
+TOL = 0.01          # price match tolerance vs IVV (1%)
+MIN_MATCH_PCT = 90.0
+MIN_OVERLAP = 5
+PAGE = 1000
+
+
+# --- Supabase helpers ---------------------------------------------------------------
+def get_all(s, path, params):
+    out, start = [], 0
+    while True:
+        r = call(s, "GET", path, params=params, headers={"Range": f"{start}-{start + PAGE - 1}"})
+        rows = r.json()
+        out += rows
+        if len(rows) < PAGE:
+            return out
+        start += PAGE
+
+
+def load_universe(s):
+    """security_id -> as-reported tickers, most recent first (equities only)."""
+    rows = get_all(s, "/rest/v1/security_attributes", {
+        "select": "security_id,ticker,last_seen,securities!inner(asset_class)",
+        "securities.asset_class": "eq.Equity", "ticker": "not.is.null",
+        "order": "security_id,last_seen.desc"})
+    uni: dict[int, list[str]] = {}
+    for r in rows:
+        t = uni.setdefault(r["security_id"], [])
+        if r["ticker"] not in t:
+            t.append(r["ticker"])
+    return uni
+
+
+def ivv_prices(s, fund_id, security_id):
+    rows = get_all(s, "/rest/v1/fund_holdings", {
+        "select": "as_of_date,price", "fund_id": f"eq.{fund_id}",
+        "security_id": f"eq.{security_id}", "price": "not.is.null", "order": "as_of_date"})
+    return {r["as_of_date"]: float(r["price"]) for r in rows if float(r["price"]) > 0}
+
+
+# --- Yahoo ----------------------------------------------------------------------------
+def yahoo_symbol(ticker: str) -> str | None:
+    t = ticker.strip().upper()
+    if t.endswith(" WI") or not t or any(c.isdigit() for c in t):
+        return None                     # when-issued lines, internal ids
+    return t.replace(".", "-").replace(" ", "-").replace("/", "-")
+
+
+def _f(x, nd=6):
+    return None if x is None or (isinstance(x, float) and math.isnan(x)) else round(float(x), nd)
+
+
+def fetch(symbol, start: dt.date, end: dt.date):
+    """Return (meta, prices, actions) or None if Yahoo has no data. Deterministic:
+    rows on/after `end` (e.g. today's unfinished session) are dropped."""
+    for attempt in range(3):
+        try:
+            t = yf.Ticker(symbol)
+            df = t.history(start=start.isoformat(), end=end.isoformat(), interval="1d",
+                           auto_adjust=False, actions=True, repair=False)
+            break
+        except Exception as e:  # noqa: BLE001  (yfinance raises many types)
+            msg = str(e).lower()
+            if any(k in msg for k in ("delisted", "no data", "not found", "no timezone", "404")):
+                return None
+            if attempt == 2:
+                raise
+            time.sleep(3 * (attempt + 1))
+    if df is None or df.empty:
+        return None
+    meta = getattr(t, "history_metadata", {}) or {}
+    prices, actions = [], []
+    for ts, r in df.iterrows():
+        d = ts.date()
+        if d >= end:
+            continue
+        row = {"d": d.isoformat(), "o": _f(r.get("Open")), "h": _f(r.get("High")),
+               "l": _f(r.get("Low")), "c": _f(r.get("Close")), "a": _f(r.get("Adj Close")),
+               "v": None if _f(r.get("Volume")) is None else int(r["Volume"])}
+        if row["c"] is not None:
+            prices.append(row)
+        if (_f(r.get("Dividends")) or 0) > 0:
+            actions.append({"d": d.isoformat(), "t": "dividend", "v": _f(r["Dividends"], 8)})
+        if (_f(r.get("Stock Splits")) or 0) > 0:
+            actions.append({"d": d.isoformat(), "t": "split", "v": _f(r["Stock Splits"], 8)})
+    if not prices:
+        return None
+    return {"currency": meta.get("currency"), "exchange": meta.get("exchangeName")}, prices, actions
+
+
+def changed(old, new, rel=1e-5):
+    """Yahoo's adjusted close jitters ~1e-6 between identical requests; ignore that."""
+    if old is None or new is None:
+        return (old is None) != (new is None)
+    return abs(old - new) > rel * abs(old)
+
+
+def match_stats(prices, actions, ivv):
+    """Compare Yahoo close (un-adjusted for later splits) with IVV's reported price."""
+    splits = sorted((a["d"], a["v"]) for a in actions if a["t"] == "split")
+    diffs = []
+    for p in prices:
+        ref = ivv.get(p["d"])
+        if ref is None:
+            continue
+        factor = math.prod(v for d, v in splits if d > p["d"])
+        diffs.append(abs(p["c"] * factor - ref) / ref)
+    if not diffs:
+        return 0, None, None
+    pct = 100 * sum(x <= TOL for x in diffs) / len(diffs)
+    return len(diffs), round(pct, 2), round(100 * statistics.median(diffs), 4)
+
+
+# --- main -------------------------------------------------------------------------------
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--tickers", help="comma-separated IVV tickers (any historical ticker)")
+    g.add_argument("--all", action="store_true")
+    ap.add_argument("--start", type=dt.date.fromisoformat, default=dt.date(2019, 1, 1))
+    ap.add_argument("--end", type=dt.date.fromisoformat, default=dt.date.today())
+    ap.add_argument("--overlap", type=int, default=10, help="days re-fetched on incremental runs")
+    ap.add_argument("--full", action="store_true")
+    ap.add_argument("--remap", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+
+    s = session()
+    uni = load_universe(s)
+    if a.tickers:
+        want = {x.strip().upper() for x in a.tickers.split(",")}
+        norm = {yahoo_symbol(w) for w in want}
+        uni = {k: v for k, v in uni.items()
+               if want & {t.upper() for t in v} or norm & {yahoo_symbol(t) for t in v}}
+    print(f"{len(uni)} securities selected", flush=True)
+
+    src = call(s, "GET", "/rest/v1/data_sources", params={"code": f"eq.{SOURCE}", "select": "source_id"}).json()[0]["source_id"]
+    fund_id = call(s, "GET", "/rest/v1/funds", params={"ticker": f"eq.{FUND}", "select": "fund_id"}).json()[0]["fund_id"]
+    maps = {m["security_id"]: m for m in get_all(s, "/rest/v1/security_price_map", {
+        "select": "security_id,status,price_series(symbol,last_date)", "source_id": f"eq.{src}"})}
+
+    done: dict[str, int | None] = {}  # symbol -> series_id loaded this run (None = no data)
+    cache: dict[str, tuple | None] = {}
+    stats = {"verified": 0, "not_found": 0, "mismatch": 0, "rows_sent": 0, "full": 0, "incremental": 0}
+
+    def ingest(symbol, full, meta, prices, actions):
+        stats["rows_sent"] += len(prices)
+        stats["full" if full else "incremental"] += 1
+        if a.dry_run:
+            return -1
+        return call(s, "POST", "/rest/v1/rpc/ingest_price_series", json={
+            "p_source": SOURCE, "p_symbol": symbol, "p_currency": meta["currency"],
+            "p_exchange": meta["exchange"], "p_full": full,
+            "p_prices": prices, "p_actions": actions}).json()
+
+    def load_full(symbol):
+        if symbol not in cache:
+            cache[symbol] = fetch(symbol, a.start, a.end)
+        return cache[symbol]
+
+    def incremental(symbol, last_date):
+        """Fetch a recent window; fall back to full history when Yahoo re-based it."""
+        since = dt.date.fromisoformat(last_date) - dt.timedelta(days=a.overlap)
+        got = fetch(symbol, since, a.end)
+        if got is None:
+            return None, True
+        meta, prices, actions = got
+        have = {r["trade_date"]: r for r in get_all(s, "/rest/v1/daily_prices", {
+            "select": "trade_date,close,adj_close,series_id,price_series!inner(symbol)",
+            "price_series.symbol": f"eq.{symbol}", "trade_date": f"gte.{since}"})}
+        old_actions = {(r["ex_date"], r["action_type"]) for r in get_all(s, "/rest/v1/corporate_actions", {
+            "select": "ex_date,action_type,price_series!inner(symbol)",
+            "price_series.symbol": f"eq.{symbol}", "ex_date": f"gte.{since}"})}
+        rebased = any(p["d"] in have and (have[p["d"]]["close"] != p["c"] or changed(have[p["d"]]["adj_close"], p["a"]))
+                      for p in prices)
+        new_act = any((x["d"], x["t"]) not in old_actions for x in actions)
+        if rebased or new_act:
+            return None, True
+        return (meta, prices, actions), False
+
+    map_rows = []
+    for sec_id, tickers in sorted(uni.items()):
+        m = maps.get(sec_id)
+        # 1. already mapped: incremental update of its listing
+        if m and m["status"] == "verified" and not a.remap and m.get("price_series"):
+            sym = m["price_series"]["symbol"]
+            if sym in done:
+                continue
+            got, need_full = (None, True) if a.full or not m["price_series"]["last_date"] else incremental(sym, m["price_series"]["last_date"])
+            if need_full:
+                got = load_full(sym)
+            if got is None:
+                print(f"  {sec_id}: {sym} returned no data (kept existing rows)", flush=True)
+                done[sym] = None
+                continue
+            done[sym] = ingest(sym, need_full, *got)
+            print(f"  {sec_id}: {sym} {'full' if need_full else 'incremental'} {len(got[1])} rows", flush=True)
+            continue
+
+        if m and not a.remap:
+            continue                    # known not_found / mismatch: retried only with --remap
+        # 2. resolve symbol against IVV's own prices
+        ivv = ivv_prices(s, fund_id, sec_id)
+        tried, best = [], None
+        for t in tickers:
+            sym = yahoo_symbol(t)
+            if not sym or sym in tried:
+                continue
+            tried.append(sym)
+            got = load_full(sym)
+            if got is None:
+                continue
+            n, pct, med = match_stats(got[1], got[2], ivv)
+            cand = {"sym": sym, "ticker": t, "n": n, "pct": pct, "med": med, "got": got}
+            if n >= MIN_OVERLAP and pct >= MIN_MATCH_PCT:
+                best = cand | {"ok": True}
+                break
+            if best is None or (pct or 0) > (best["pct"] or 0):
+                best = cand | {"ok": False}
+
+        row = {"security_id": sec_id, "source_id": src, "tried_symbols": tried,
+               "checked_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+        if best and best["ok"]:
+            if best["sym"] not in done:
+                done[best["sym"]] = ingest(best["sym"], True, *best["got"])
+            row |= {"status": "verified", "series_id": done[best["sym"]], "matched_ticker": best["ticker"],
+                    "overlap_days": best["n"], "match_pct": best["pct"], "median_diff_pct": best["med"]}
+        elif best:
+            row |= {"status": "mismatch", "series_id": None, "matched_ticker": best["ticker"],
+                    "overlap_days": best["n"], "match_pct": best["pct"], "median_diff_pct": best["med"]}
+        else:
+            row |= {"status": "not_found", "series_id": None, "matched_ticker": None,
+                    "overlap_days": None, "match_pct": None, "median_diff_pct": None}
+        stats[row["status"]] += 1
+        map_rows.append(row)
+        print(f"  {sec_id} {'/'.join(tickers)}: {row['status']} {best['sym'] if best else ''} "
+              f"overlap={row['overlap_days']} match={row['match_pct']}% med={row['median_diff_pct']}%", flush=True)
+
+    if map_rows and not a.dry_run:
+        for i in range(0, len(map_rows), 500):
+            call(s, "POST", "/rest/v1/security_price_map", params={"on_conflict": "security_id,source_id"},
+                 json=map_rows[i:i + 500], headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+    print(" ".join(f"{k}={v}" for k, v in stats.items()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
