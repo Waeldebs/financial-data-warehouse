@@ -20,7 +20,7 @@ export function Sectors() {
     const last = hist.data ? (x: string) => hist.data.sectors[x]?.[hist.data.sectors[x].length - 1] ?? 0 : () => 0;
     return [...sectors].sort((a, b) => last(b) - last(a)).slice(0, 3);
   }, [allLines, s.sector, hist.data]);
-  const areaOpt = useMemo(() => hist.data && stackedArea(hist.data.dates, sectors.map(x => ({ name: x, data: hist.data.sectors[x], color: sectorColor(x, theme) })), theme, { zoom: true, selected: s.sector }), [hist.data, theme, s.sector]);
+  const areaOpt = useMemo(() => hist.data && stackedArea(hist.data.dates, sectors.map(x => ({ name: x, data: hist.data.sectors[x], color: sectorColor(x, theme) })), theme, { zoom: true, selected: s.sector, percent: true }), [hist.data, theme, s.sector]);
   const perfOpt = useMemo(() => idx.data && perfLines(idx.data.series.map((x: any) => x.date), [
     { name: 'IVV proxy (all)', data: idx.data.series.map((x: any) => x.level), color: theme === 'dark' ? '#e8eaed' : '#16191d' },
     ...shownSectors.map(x => ({ name: x, data: idx.data.sectors[x], color: sectorColor(x, theme) })),

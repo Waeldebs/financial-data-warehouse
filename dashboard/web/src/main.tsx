@@ -4,6 +4,7 @@ import './styles.css';
 import { AppProvider, Meta, Page, useApp, shiftMonths, shiftYears, fetchJson, apiGet, SNAPSHOT, toast } from './lib.tsx';
 import { Icon } from './components.tsx';
 import { Overview } from './pages/Overview.tsx';
+import { Daily } from './pages/Daily.tsx';
 import { Composition } from './pages/Composition.tsx';
 import { Sectors } from './pages/Sectors.tsx';
 import { Stock } from './pages/Stock.tsx';
@@ -12,6 +13,7 @@ import { Raw } from './pages/Raw.tsx';
 
 const NAV: [Page, string, string][] = [
   ['overview', 'S&P 500 Overview', 'overview'],
+  ['daily', 'Daily Brief', 'daily'],
   ['composition', 'Historical Composition', 'composition'],
   ['sectors', 'Sector Analysis', 'sectors'],
   ['stock', 'Stock Explorer', 'stock'],
@@ -25,7 +27,7 @@ function Shell() {
   const [mobileNav, setMobileNav] = useState(false);
   useEffect(() => { try { localStorage.setItem('nav', collapsed ? 'c' : 'o'); } catch { /* storage unavailable */ } }, [collapsed]);
   useEffect(() => setMobileNav(false), [s.page]);
-  const Page = { overview: Overview, composition: Composition, sectors: Sectors, stock: Stock, quality: Quality, raw: Raw }[s.page];
+  const Page = { overview: Overview, daily: Daily, composition: Composition, sectors: Sectors, stock: Stock, quality: Quality, raw: Raw }[s.page];
   return (
     <div className="app">
       {mobileNav && <div className="scrim" onClick={() => setMobileNav(false)} />}
@@ -45,7 +47,7 @@ function Shell() {
         <div className="topbar">
           <button className="iconbtn burger" title="Menu" onClick={() => setMobileNav(!mobileNav)}><Icon n="menu" /></button>
           <h1>{NAV.find(n => n[0] === s.page)?.[1]}</h1>
-          {s.page !== 'quality' && s.page !== 'raw' && <PeriodControl />}
+          {s.page !== 'quality' && s.page !== 'raw' && s.page !== 'daily' && <PeriodControl />}
           <span className="grow" />
           {SNAPSHOT && <span className="snapbadge" title="Static copy of the warehouse embedded in this page. It does not update; the live app reads Supabase directly.">Snapshot · exported {meta.loadedAt?.slice(0, 16).replace('T', ' ')} UTC</span>}
           <button className="iconbtn" title="Toggle dark / light" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon n={theme === 'dark' ? 'sun' : 'moon'} /></button>

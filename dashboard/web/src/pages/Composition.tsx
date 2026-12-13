@@ -71,7 +71,7 @@ export function Composition() {
             extra={<div className="seg"><button className={assetFilter === 'Equity' ? 'on' : ''} onClick={() => setAssetFilter('Equity')}>Equities</button><button className={assetFilter === 'all' ? 'on' : ''} onClick={() => setAssetFilter('all')}>All lines</button></div>}
             cols={[
               { key: 'ticker', label: 'Ticker', render: (r: any) => <b>{r.ticker}</b> },
-              { key: 'name', label: 'Name', render: (r: any) => <span title={r.name}>{(r.name ?? '').slice(0, 22)}</span> },
+              { key: 'name', label: 'Name', render: (r: any) => <span title={r.name}>{(r.name ?? '').slice(0, 18)}</span> },
               { key: 'sector', label: 'Sector', render: (r: any) => <span><span className="legend-dot" style={{ background: sectorColor(r.sector ?? '', theme) }} />{r.sector}</span> },
               { key: 'weight', label: 'Weight', num: true, render: (r: any) => <WeightBar w={r.weight} max={maxW} /> },
               { key: 'weight_published', label: 'Published', num: true, render: (r: any) => r.weight_published == null ? <span className="dim">—</span> : fmt.pct(r.weight_published) },
@@ -98,7 +98,7 @@ export function Composition() {
             extra={<div className="seg">{(['all', 'added', 'removed', 'held'] as const).map(k => <button key={k} className={cmpFilter === k ? 'on' : ''} onClick={() => setCmpFilter(k)}>{k === 'added' ? 'Entered' : k === 'removed' ? 'Left' : k === 'held' ? 'Held' : 'All'}</button>)}</div>}
             cols={[
               { key: 'ticker', label: 'Ticker', render: (r: any) => <b>{r.ticker}</b> },
-              { key: 'name', label: 'Name', render: (r: any) => <span title={`${r.name} · ${r.sector}`}>{(r.name ?? '').slice(0, 24)}</span> },
+              { key: 'name', label: 'Name', render: (r: any) => <span title={`${r.name} · ${r.sector}`}>{(r.name ?? '').slice(0, 18)}</span> },
               { key: 'status', label: 'Status', render: (r: any) => <span><span className={`tag ${r.status === 'added' ? 'ok' : r.status === 'removed' ? 'bad' : ''}`}>{r.status === 'added' ? 'entered' : r.status === 'removed' ? 'left' : 'held'}</span>{r.idChange && <span className="tag warn" title="Same company under a new identifier (ISIN change): merged into one row" style={{ marginLeft: 4 }}>ID change</span>}{r.instrument && <span className="tag" title="Warrant, right or when-issued line: not an index constituent" style={{ marginLeft: 4 }}>instrument</span>}</span> },
               { key: 'weight_a', label: `Wt ${cmp.data.a.slice(2)}`, num: true, render: (r: any) => fmt.pct(r.weight_a, 3) },
               { key: 'weight_b', label: `Wt ${cmp.data.b.slice(2)}`, num: true, render: (r: any) => fmt.pct(r.weight_b, 3) },
@@ -118,9 +118,10 @@ export function Composition() {
               <thead><tr><th>Date</th><th>Entered</th><th>Left</th></tr></thead>
               <tbody>{events.map((e: any) => (
                 <tr key={e.date}>
-                  <td>{e.date}{e.identifierChanges.length > 0 && <span className="tag warn" title={`Same company under a new identifier (not an index change): ${e.identifierChanges.join(', ')}`} style={{ marginLeft: 6 }}>ID change</span>}</td>
+                  <td>{e.date}</td>
                   <td style={{ whiteSpace: 'normal' }}>{e.added.map((a: any) => <a key={a.security_id} onClick={() => openStock(a.security_id)} title={`${a.name} · ${fmt.pct(a.weight, 3)}`} style={{ marginRight: 8 }} className="up">{a.ticker}</a>)}</td>
-                  <td style={{ whiteSpace: 'normal' }}>{e.removed.map((a: any) => <a key={a.security_id} onClick={() => openStock(a.security_id)} title={`${a.name} · ${fmt.pct(a.weight, 3)}`} style={{ marginRight: 8 }} className="down">{a.ticker}</a>)}</td>
+                  <td style={{ whiteSpace: 'normal' }}>{e.removed.map((a: any) => <a key={a.security_id} onClick={() => openStock(a.security_id)} title={`${a.name} · ${fmt.pct(a.weight, 3)}`} style={{ marginRight: 8 }} className="down">{a.ticker}</a>)}
+                    {e.identifierChanges.map((x: string) => <span key={x} className="tag warn" title="Same company under a new identifier: not an index change" style={{ marginRight: 6 }}>ID change: {x.split(' (')[0]}</span>)}</td>
                 </tr>))}
               </tbody>
             </table>

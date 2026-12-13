@@ -7,12 +7,14 @@ const INDEX_NOTE = 'Reconstructed from IVV holdings: previous-session IVV weight
 
 /** Annualised volatility and max drawdown from daily returns. */
 function riskStats(daily: number[]) {
-  if (daily.length < 2) return { volatility: null, maxDrawdown: null };
+  if (daily.length < 2) return { volatility: null, maxDrawdown: null, sharpe: null };
   const m = daily.reduce((a, b) => a + b, 0) / daily.length;
   const sd = Math.sqrt(daily.reduce((a, b) => a + (b - m) ** 2, 0) / (daily.length - 1));
   let lvl = 1, peak = 1, mdd = 0;
   for (const r of daily) { lvl *= 1 + r; peak = Math.max(peak, lvl); mdd = Math.min(mdd, lvl / peak - 1); }
-  return { volatility: Math.round(sd * Math.sqrt(252) * 1e6) / 1e6, maxDrawdown: Math.round(mdd * 1e6) / 1e6 };
+  // Sharpe with a 0% risk-free rate (no rates series in the warehouse yet): annualised mean / annualised vol.
+  const sharpe = sd > 0 ? (m * 252) / (sd * Math.sqrt(252)) : null;
+  return { volatility: Math.round(sd * Math.sqrt(252) * 1e6) / 1e6, maxDrawdown: Math.round(mdd * 1e6) / 1e6, sharpe: sharpe == null ? null : Math.round(sharpe * 1000) / 1000 };
 }
 const r6 = (x: number) => (Number.isFinite(x) ? Math.round(x * 1e6) / 1e6 : null);
 const qs = (req: Request, k: string) => (typeof req.query[k] === 'string' ? (req.query[k] as string) : undefined);
@@ -165,6 +167,34 @@ export function api(w: Warehouse) {
       dates: idx.map(t => w.dates[t]),
       series: top.map(sid => ({ security_id: sid, ticker: w.ticker(sid), name: w.latestAttr.get(sid)?.name, data: idx.map(t => r6(w.weightPanel.get(sid)![t])) })),
       others: idx.map(t => r6((sector ? w.sectorWeights.get(sector)![t] : w.concentration.eqWeight[t]) - top.reduce((s, sid) => s + (w.weightPanel.get(sid)![t] || 0), 0))),
+    });
+  });
+
+  // ---------- Daily brief: what changed versus the previous IVV session ----------
+  r.get('/daily', (req, res) => {
+    const t = Math.max(1, w.snap(qs(req, 'date'))), tp = t - 1;
+    const c0 = w.calSnap(w.dates[tp]), c1 = w.calSnap(w.dates[t]);
+    const h = w.days[t], hp = w.days[tp];
+    const prevW = new Map<number, number>();
+    for (let k = 0; k < hp.sid.length; k++) prevW.set(w.canon(hp.sid[k]), (prevW.get(w.canon(hp.sid[k])) ?? 0) + hp.wd[k]);
+    const rows = [];
+    for (let k = 0; k < h.sid.length; k++) {
+      const sid = h.sid[k];
+      if (w.securities.get(sid)?.asset_class !== EQUITY || w.instrumentLines.has(sid)) continue;
+      const row = holdingRow(t, k), wPrev = prevW.get(w.canon(sid));
+      const ret = c0 >= 0 && c1 >= 0 ? w.secReturn(sid, c0, c1) : null;
+      // contribution to the reconstructed index move: previous weight x return (in percentage points)
+      rows.push({ ...row, ret: ret == null ? null : r6(ret), weight_prev: wPrev == null ? null : r6(wPrev), weight_change: wPrev == null ? null : r6((row.weight ?? 0) - wPrev), contribution: ret == null || wPrev == null ? null : r6(wPrev * ret) });
+    }
+    const ev = w.changes.find(c => c.date === w.dates[t]);
+    const name = (s: number) => ({ security_id: s, ticker: w.ticker(s), name: w.latestAttr.get(s)?.name ?? null });
+    const withRet = rows.filter(x => x.ret != null);
+    res.json({
+      date: w.dates[t], prev: w.dates[tp], indexReturn: r6(w.indexRet[t]), coverage: r6(w.indexCov[t]),
+      breadth: { up: withRet.filter(x => x.ret! > 0).length, down: withRet.filter(x => x.ret! < 0).length, flat: withRet.filter(x => x.ret === 0).length },
+      sectors: w.sectors.filter(s => s !== 'Other' && s !== 'Unknown').map(s => ({ sector: s, ret: r6(w.sectorRet.get(s)![t]), weight: r6(w.sectorWeights.get(s)![t]), weightChange: r6(w.sectorWeights.get(s)![t] - w.sectorWeights.get(s)![tp]) })),
+      rows, entered: (ev?.added ?? []).map(name), left: (ev?.removed ?? []).map(name), idChanges: (ev?.idChanges ?? []).map(x => ({ from: name(x.from), to: name(x.to) })),
+      sessions: w.dates.slice(Math.max(0, t - 30), Math.min(w.dates.length, t + 31)),
     });
   });
 
