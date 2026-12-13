@@ -77,7 +77,7 @@ button, input, select { font: inherit; color: inherit; }
   .topbar { padding: 6px 10px; gap: 6px; }
   .topbar h1 { font-size: 14px; margin: 0; }
   .topbar .period { flex-wrap: nowrap; overflow-x: auto; width: 100%; order: 5; }
-  .topbar .period .ctl { flex: none; }
+  .topbar .period > * { flex: none; }
   .snapbadge { display: none !important; }
   .content { padding: 10px 8px 32px; }
   .grid { gap: 8px; }
@@ -101,7 +101,9 @@ button, input, select { font: inherit; color: inherit; }
 .note { font-size: 11.5px; color: var(--ink-3); padding: 6px 12px 10px; border-top: 1px dashed var(--line); }
 .proxy { display: inline-flex; gap: 6px; align-items: center; font-size: 11px; color: var(--amber); border: 1px solid currentColor; border-radius: 3px; padding: 0 6px; }
 
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+@media (min-width: 761px) and (max-width: 1250px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
 .kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
 .kpi .l { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-2); }
 .kpi .v { font-size: 22px; font-weight: 600; margin-top: 2px; }

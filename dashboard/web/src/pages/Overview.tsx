@@ -59,7 +59,7 @@ export function Overview() {
       </div>
       <div className="c12 kpis">
         <Kpi label={sec ? `${s.sector} return (proxy TR)` : 'Period return (proxy TR)'} value={k ? fmt.ret(k.periodReturn) : '…'} cls={cls(k?.periodReturn)} delta={k && `min. price coverage ${fmt.pct(k.minCoverage * 100, 1)} of equity weight`} />
-        <Kpi label="Volatility · max drawdown" value={k ? fmt.pct(k.volatility == null ? null : k.volatility * 100, 1) : '…'} delta={k && `annualised · max drawdown ${fmt.ret(k.maxDrawdown, 1)}`} />
+        <Kpi label="Volatility · max drawdown" value={k ? fmt.pct(k.volatility == null ? null : k.volatility * 100, 1) : '…'} delta={k && `annualised · max DD ${fmt.ret(k.maxDrawdown, 1)} · Sharpe ${k.sharpe == null ? '—' : k.sharpe.toFixed(2)} (rf 0%)`} />
         <Kpi label={sec ? 'Companies in sector' : 'Constituents'} value={k ? fmt.num(k.constituents) : '…'} delta={k && (sec ? `${fmt.pct(k.sectorWeight)} of fund (${fmt.pp(k.sectorWeight - k.sectorWeightStart)})` : `${fmt.num(k.constituentsStart)} at period start`)} />
         <Kpi label={sec ? 'Top-10 share of sector' : 'Top-10 weight'} value={k ? fmt.pct(k.top10) : '…'} delta={k && `${fmt.pp(k.top10 - k.top10Start)} over period`} />
         <Kpi label="Effective N (1/HHI)" value={k ? fmt.num(k.effectiveN, 1) : '…'} delta={k && `HHI ${fmt.num(k.hhi * 10000, 0)} bp²${sec ? ' within sector' : ''}`} />

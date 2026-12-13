@@ -125,15 +125,15 @@ export function Stock() {
 
   const lastW = d?.weights?.[d.weights.length - 1];
   const p = d?.prices;
-  const { periodRet, vol, mdd } = useMemo(() => {
-    if (!p) return { periodRet: null, vol: null, mdd: null };
+  const { periodRet, vol, mdd, sharpe } = useMemo(() => {
+    if (!p) return { periodRet: null, vol: null, mdd: null, sharpe: null };
     const i0 = p.d.findIndex((x: string) => x >= s.start), i1 = p.d.findLastIndex((x: string) => x <= s.end);
-    if (!(i0 >= 0 && i1 > i0)) return { periodRet: null, vol: null, mdd: null };
+    if (!(i0 >= 0 && i1 > i0)) return { periodRet: null, vol: null, mdd: null, sharpe: null };
     const rs: number[] = []; let peak = p.a[i0], dd = 0;
     for (let i = i0 + 1; i <= i1; i++) { if (p.a[i - 1] > 0 && p.a[i] > 0) rs.push(p.a[i] / p.a[i - 1] - 1); peak = Math.max(peak, p.a[i]); dd = Math.min(dd, p.a[i] / peak - 1); }
     const m = rs.reduce((a, b) => a + b, 0) / rs.length;
     const sd = Math.sqrt(rs.reduce((a, b) => a + (b - m) ** 2, 0) / Math.max(1, rs.length - 1));
-    return { periodRet: p.a[i1] / p.a[i0] - 1, vol: sd * Math.sqrt(252), mdd: dd };
+    return { periodRet: p.a[i1] / p.a[i0] - 1, vol: sd * Math.sqrt(252), mdd: dd, sharpe: sd > 0 ? (m * 252) / (sd * Math.sqrt(252)) : null };
   }, [p, s.start, s.end]);
 
   return (
@@ -152,7 +152,7 @@ export function Stock() {
           <span style={{ fontSize: 15 }}>{d.latest?.name}</span>
           {d.latest?.sector && <span className="tag"><span className="legend-dot" style={{ background: sectorColor(d.latest.sector, theme) }} />{d.latest.sector}</span>}
           <span className={`tag ${d.priceMap?.status === 'verified' ? 'ok' : 'warn'}`}>{d.priceMap?.status === 'verified' ? `Yahoo ${d.series?.symbol} · verified` : `Yahoo: ${d.priceMap?.status ?? 'unmapped'}`}</span>
-          {p && <span className="muted">Last {fmt.px(p.c[p.c.length - 1])} on {p.d[p.d.length - 1]} · period TR <span className={cls(periodRet)}>{fmt.ret(periodRet)}</span> · vol {fmt.pct(vol == null ? null : vol * 100, 1)} · max DD <span className="down">{fmt.ret(mdd, 1)}</span></span>}
+          {p && <span className="muted">Latest close {fmt.px(p.c[p.c.length - 1])} on {p.d[p.d.length - 1]} · period TR <span className={cls(periodRet)}>{fmt.ret(periodRet)}</span> · vol {fmt.pct(vol == null ? null : vol * 100, 1)} · max DD <span className="down">{fmt.ret(mdd, 1)}</span> · Sharpe {sharpe == null ? '—' : sharpe.toFixed(2)} (rf 0%)</span>}
           {lastW && <span className="muted">IVV weight {fmt.pct(lastW.weight, 3)} on {lastW.date}{d.last_held !== lastW.date ? '' : ''}</span>}
           {s.compare.length === 0 && <button className="btn" onClick={() => set({ compare: [d.security.security_id] })}>Compare…</button>}
         </div>

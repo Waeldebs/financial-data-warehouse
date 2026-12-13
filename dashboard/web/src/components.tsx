@@ -5,6 +5,7 @@ import { useApp, themeInk, downloadCsv, SNAPSHOT } from './lib.tsx';
 // ---------------- Icons (inline, 16px) ----------------
 const P: Record<string, string> = {
   overview: 'M2 13h12M4 11V7M7 11V4M10 11V8M13 11V5',
+  daily: 'M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3M5 9.5h2M9 9.5h2M5 11.5h2',
   composition: 'M2 2h5v5H2zM9 2h5v3H9zM9 7h5v7H9zM2 9h5v5H2z',
   sectors: 'M8 2a6 6 0 1 0 6 6H8z M9.5 1.5v5h5a5 5 0 0 0-5-5z',
   stock: 'M4 3v10M4 5h-1.5v5H4M10 2v12M10 4h1.5v6H10',
