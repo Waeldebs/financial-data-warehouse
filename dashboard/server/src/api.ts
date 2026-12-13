@@ -201,7 +201,7 @@ export function api(w: Warehouse) {
 
   // ---------- Composition ----------
   // ---------------- S&P 500 1-month futures and risk ----------------
-  const FUT_NOTE = 'Constant 1-month-maturity S&P 500 futures (view sp500_futures_1m): ES front-month close (Yahoo ES=F) carried to 30 days with carry r - q (r from 13-week T-bill ^IRX, q = IVV trailing 12m dividend yield). On final-settlement days the series is the 30-day fair value. A synthetic constant-maturity price, not a traded contract.';
+  const FUT_NOTE = 'Constant 1-month-maturity S&P 500 futures (view sp500_futures_1m): ES front-month close (Yahoo ES=F) carried to 30 days with the market carry (60-session mean of ES-implied carry). Fair value uses the T-bill model r - q (r from 13-week T-bill ^IRX, q = last 4 quarterly IVV dividends), which reads about 0.5%/yr below market. A synthetic constant-maturity price, not a traded contract.';
   const benches = () => {
     const f = w.futuresOnSessions('price_1m'), s = w.futuresOnSessions('spx_close');
     const toRet = (p: Float64Array) => { const r = new Float64Array(p.length).fill(NaN); for (let t = 1; t < p.length; t++) if (p[t] > 0 && p[t - 1] > 0) r[t] = p[t] / p[t - 1] - 1; return r; };
@@ -238,7 +238,7 @@ export function api(w: Warehouse) {
       kpi: {
         price: last?.price_1m, spx: last?.spx_close, front: last?.front_contract, frontPrice: last?.front_price, tau: last?.tau_days, date: last?.trade_date,
         premium: last?.price_1m && last.spx_close ? r6(last.price_1m / last.spx_close - 1) : null,
-        carry: last?.carry, rate: last?.rate, divYield: last?.dividend_yield,
+        carry: last?.carry, marketCarry: last?.market_carry ?? null, rate: last?.rate, divYield: last?.dividend_yield,
         impliedCarryMedian: ic.length ? r6(ic[Math.floor(ic.length / 2)]) : null,
         retFutures: r6(cum(fr)), retIndexTR: r6(cum(ir)), retSpx: r6(cum(sr)),
         volFutures: r6(Math.sqrt(mFI.vy * ANN)), volIndex: r6(Math.sqrt(mFI.vx * ANN)), varianceFutures: r6(mFI.vy * ANN),
@@ -254,7 +254,7 @@ export function api(w: Warehouse) {
           premium1m: x.price_1m && x.spx_close ? r6(x.price_1m / x.spx_close - 1) : null,
           fairPremium: x.fair_value_1m && x.spx_close ? r6(x.fair_value_1m / x.spx_close - 1) : null,
           richCheap: x.price_1m && x.fair_value_1m && x.spx_close ? r6((x.price_1m - x.fair_value_1m) / x.spx_close) : null,
-          rate: x.rate, q: x.dividend_yield, carry: x.carry, impliedCarry: (x.tau_days ?? 0) >= 5 ? x.implied_carry : null,
+          rate: x.rate, q: x.dividend_yield, carry: x.carry, marketCarry: x.market_carry ?? null, impliedCarry: (x.tau_days ?? 0) >= 5 ? x.implied_carry : null,
         };
       }),
       rolling: { dates: w.dates.slice(t0 + 1, t1 + 1), corr: roll.corr, beta: roll.beta, volFutures: rolling(fr, null, win).vol, volIndex: rolling(ir, null, win).vol },

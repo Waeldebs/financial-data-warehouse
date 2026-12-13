@@ -27,7 +27,7 @@ export interface CacheFile {
 export interface FuturesRow {
   trade_date: string; price_1m: number | null; method: string; front_contract: string | null; final_settlement: string | null; tau_days: number | null;
   front_price: number | null; spx_close: number | null; fair_value_1m: number | null; rate: number | null; dividend_yield: number | null;
-  carry: number | null; implied_carry: number | null; irx_discount_pct: number | null;
+  carry: number | null; implied_carry: number | null; irx_discount_pct: number | null; market_carry?: number | null;
 }
 export const EQUITY = 'Equity';
 export class WarehouseCore {
