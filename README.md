@@ -87,3 +87,6 @@ Views: `fund_holdings_detail` (everything joined, plus derived weights) and
 View: `security_daily_prices` (security -> verified listing -> daily rows, with
 `dividends` and `stock_splits` columns like yfinance).
 
+Audit follow-up, stale-snapshot rule, weight methodology and open issues:
+[`docs/AUDIT_FOLLOWUP.md`](docs/AUDIT_FOLLOWUP.md).
+

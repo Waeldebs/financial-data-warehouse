@@ -43,7 +43,8 @@ SOURCE = "yahoo"
 FUND = "IVV"
 TOL = 0.01          # price match tolerance vs IVV (1%)
 MIN_MATCH_PCT = 90.0
-MIN_OVERLAP = 5
+MIN_OVERLAP = 20       # shared days needed to verify identity (or all IVV days if fewer)
+SUCCESSOR_MIN_PCT = 98.0
 PAGE = 1000
 
 
@@ -59,30 +60,63 @@ def get_all(s, path, params):
         start += PAGE
 
 
+def _issuer(security_key: str) -> str | None:
+    """CUSIP issuer code (first 6 characters) from an ISIN:US... / CUSIP:... key."""
+    if security_key.startswith("ISIN:US") or security_key.startswith("ISIN:CA"):
+        return security_key[7:13]
+    if security_key.startswith("CUSIP:"):
+        return security_key[6:12]
+    return None
+
+
 def load_universe(s):
     """Return (security_id -> as-reported tickers, most recent first;
-    security_id -> successor tickers). Successors are the tickers of other securities
-    that IVV reported under the same company name (e.g. BB&T's old ISIN was already
-    named TRUIST FINANCIAL CORP, whose later security trades as TFC). They are only
-    tried after the security's own tickers, and still have to pass the price check."""
+    security_id -> [(successor ticker, method)]).
+
+    Successor candidates are the tickers of OTHER securities that are plausibly the same
+    company under a new identifier: same as-reported name ('successor_name', e.g. BB&T's
+    old ISIN already named TRUIST FINANCIAL CORP -> TFC), or same CUSIP issuer code
+    ('successor_issuer'). Identity guard: a candidate security must not have been held
+    by IVV at the same time as this one (more than 5 days of overlap means it is a
+    different share class or company, e.g. GOOG vs GOOGL). Candidates are tried only
+    after the security's own tickers and must pass the stricter successor price check.
+    """
     rows = get_all(s, "/rest/v1/security_attributes", {
-        "select": "security_id,ticker,name,last_seen,securities!inner(asset_class)",
+        "select": "security_id,ticker,name,first_seen,last_seen,securities!inner(asset_class,security_key)",
         "securities.asset_class": "eq.Equity", "ticker": "not.is.null",
         "order": "security_id,last_seen.desc"})
     uni: dict[int, list[str]] = {}
-    by_name: dict[str, list[tuple[str, int, str]]] = {}
+    span: dict[int, list] = {}
+    groups: dict[tuple, set[int]] = {}
     for r in rows:
-        t = uni.setdefault(r["security_id"], [])
+        sid = r["security_id"]
+        t = uni.setdefault(sid, [])
         if r["ticker"] not in t:
             t.append(r["ticker"])
+        sp = span.setdefault(sid, [r["first_seen"], r["last_seen"]])
+        sp[0], sp[1] = min(sp[0], r["first_seen"]), max(sp[1], r["last_seen"])
         if r["name"]:
-            by_name.setdefault(r["name"].upper(), []).append((r["last_seen"], r["security_id"], r["ticker"]))
-    succ: dict[int, list[str]] = {}
-    for lst in by_name.values():
-        for _, sid, _ in lst:
-            for last_seen, other, tk in sorted(lst, reverse=True):
-                if other != sid and tk not in uni[sid] and tk not in succ.setdefault(sid, []):
-                    succ[sid].append(tk)
+            groups.setdefault(("successor_name", r["name"].upper()), set()).add(sid)
+        iss = _issuer(r["securities"]["security_key"])
+        if iss:
+            groups.setdefault(("successor_issuer", iss), set()).add(sid)
+
+    def overlap_days(a_, b_):
+        lo, hi = max(span[a_][0], span[b_][0]), min(span[a_][1], span[b_][1])
+        return (dt.date.fromisoformat(hi) - dt.date.fromisoformat(lo)).days if lo <= hi else -1
+
+    succ: dict[int, list[tuple[str, str]]] = {}
+    for (method, _), sids in sorted(groups.items()):
+        for sid in sids:
+            others = sorted((o for o in sids if o != sid and overlap_days(sid, o) <= 5),
+                            key=lambda o: span[o][1], reverse=True)
+            for o in others:
+                for tk in uni[o]:
+                    lst = succ.setdefault(sid, [])
+                    if tk not in uni[sid] and tk not in [x for x, _ in lst]:
+                        lst.append((tk, method))
+    for sid in succ:                    # name matches before issuer matches
+        succ[sid].sort(key=lambda x: x[1] != "successor_name")
     return uni, succ
 
 
@@ -108,7 +142,7 @@ def _f(x, nd=6):
 def fetch(symbol, start: dt.date, end: dt.date):
     """Return (meta, prices, actions) or None if Yahoo has no data. Deterministic:
     rows on/after `end` (e.g. today's unfinished session) are dropped."""
-    for attempt in range(6):
+    for attempt in range(7):
         try:
             t = yf.Ticker(symbol)
             df = t.history(start=start.isoformat(), end=end.isoformat(), interval="1d",
@@ -118,9 +152,10 @@ def fetch(symbol, start: dt.date, end: dt.date):
             msg = str(e).lower()
             if any(k in msg for k in ("delisted", "no data", "not found", "no timezone", "404")):
                 return None
-            if attempt == 5:
+            if attempt == 6:
                 raise
-            time.sleep(60 if "rate" in msg or "too many" in msg else 3 * (attempt + 1))
+            rate_limited = type(e).__name__ == "YFRateLimitError" or "too many" in msg or "rate limit" in msg
+            time.sleep(60 * (attempt + 1) if rate_limited else 2 ** (attempt + 1))  # 2,4,..,64 s
     if df is None or df.empty:
         return None
     meta = getattr(t, "history_metadata", {}) or {}
@@ -282,7 +317,7 @@ def main() -> int:
         # 2. resolve symbol against IVV's own prices
         ivv = ivv_prices(s, fund_id, sec_id)
         tried, best = [], None
-        for t in tickers + succ.get(sec_id, []):
+        for t, method in [(x, "own_ticker") for x in tickers] + succ.get(sec_id, []):
             sym = yahoo_symbol(t)
             if not sym or sym in tried:
                 continue
@@ -302,8 +337,10 @@ def main() -> int:
                     st2 = match_stats(again[1], again[2], ivv, calendar)
                     if st2["n"] > st["n"]:
                         got, st = cache.__setitem__(sym, again) or again, st2
-            cand = {"sym": sym, "ticker": t, "got": got} | st
-            if st["n"] >= MIN_OVERLAP and st["pct"] >= MIN_MATCH_PCT:
+            cand = {"sym": sym, "ticker": t, "got": got, "method": method} | st
+            need_n = max(1, min(MIN_OVERLAP, st["ivv_days"]))
+            need_pct = MIN_MATCH_PCT if method == "own_ticker" else SUCCESSOR_MIN_PCT
+            if st["n"] >= need_n and (st["pct"] or 0) >= need_pct:
                 best = cand | {"ok": True}
                 break
             if best is None or (st["pct"] or 0) > (best["pct"] or 0):
@@ -320,13 +357,22 @@ def main() -> int:
             if best["sym"] not in done:
                 done[best["sym"]] = ingest(best["sym"], True, *best["got"])
             row |= {"status": "verified", "series_id": done[best["sym"]], "matched_ticker": best["ticker"],
-                    "overlap_days": best["n"], "match_pct": best["pct"], "median_diff_pct": best["med"]}
+                    "overlap_days": best["n"], "match_pct": best["pct"], "median_diff_pct": best["med"],
+                    "match_method": best["method"], "reason": None}
         elif best:
+            if len(best["got"][1]) <= 5 or best["n"] <= 1:
+                reason = "stub_only"        # Yahoo keeps only the last day(s) of a delisted listing
+            elif (best["pct"] or 0) >= MIN_MATCH_PCT:
+                reason = "too_short"
+            else:
+                reason = "price_mismatch"   # symbol now belongs to another company
             row |= {"status": "mismatch", "series_id": None, "matched_ticker": best["ticker"],
-                    "overlap_days": best["n"], "match_pct": best["pct"], "median_diff_pct": best["med"]}
+                    "overlap_days": best["n"], "match_pct": best["pct"], "median_diff_pct": best["med"],
+                    "match_method": None, "reason": reason}
         else:
             row |= {"status": "not_found", "series_id": None, "matched_ticker": None,
-                    "overlap_days": None, "match_pct": None, "median_diff_pct": None}
+                    "overlap_days": None, "match_pct": None, "median_diff_pct": None,
+                    "match_method": None, "reason": "no_data"}
         stats[row["status"]] += 1
         print(f"  {sec_id} {'/'.join(tickers)}: {row['status']} {best['sym'] if best else ''} "
               f"overlap={row['overlap_days']} match={row['match_pct']}% med={row['median_diff_pct']}%", flush=True)
@@ -359,6 +405,8 @@ def main() -> int:
                 stopped = True
                 break
     flush(map_rows)
+    if not a.dry_run:
+        print(f"split classifications changed: {call(s, 'POST', '/rest/v1/rpc/classify_splits', json={}).json()}")
     mb = call(s, "POST", "/rest/v1/rpc/warehouse_db_bytes", json={}).json() / 2**20
     print(f"db={mb:.1f} MB errors={len(errors)}")
     for e in errors:
