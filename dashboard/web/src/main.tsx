@@ -53,7 +53,7 @@ function Shell() {
           <h1>{NAV.find(n => n[0] === s.page)?.[1]}</h1>
           {s.page !== 'quality' && s.page !== 'raw' && s.page !== 'daily' && <PeriodControl />}
           <span className="grow" />
-          {SNAPSHOT && <span className="snapbadge" title="Static copy of the warehouse embedded in this page. It does not update; the live app reads Supabase directly.">Snapshot · exported {meta.loadedAt?.slice(0, 16).replace('T', ' ')} UTC</span>}
+          {SNAPSHOT && <span className="snapbadge" title="Static copy of the warehouse embedded in this page. It does not update; the live app reads Supabase directly.">Snapshot · data to {meta.last} · exported {meta.loadedAt?.slice(0, 16).replace('T', ' ')} UTC</span>}
           <button className="iconbtn" title="Toggle dark / light" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon n={theme === 'dark' ? 'sun' : 'moon'} /></button>
         </div>
         <div className="content"><Page /></div>

@@ -7,12 +7,12 @@ const bp = (x: number | null | undefined, d = 1) => (x == null || !Number.isFini
 const pct = (x: number | null | undefined, d = 2) => (x == null || !Number.isFinite(x) ? '—' : `${(x * 100).toFixed(d)}%`);
 
 /** Shared line chart on one y-axis (same unit for every series). */
-export function lines(dates: string[], series: { name: string; data: (number | null)[]; color?: string; dots?: boolean; dashed?: boolean; area?: boolean }[], theme: Theme, opts: { unit: (v: number) => string; axis?: (v: number) => string; zoom?: boolean; zero?: boolean; marks?: string[]; scale?: boolean; group?: string }) {
+export function lines(dates: string[], series: { name: string; data: (number | null)[]; color?: string; dots?: boolean; dashed?: boolean; area?: boolean }[], theme: Theme, opts: { unit: (v: number) => string; axis?: (v: number) => string; zoom?: boolean; zero?: boolean; marks?: string[]; scale?: boolean; group?: string; wrapLegend?: boolean }) {
   const t = themeInk(theme);
   return {
     tooltip: { trigger: 'axis', confine: true, formatter: (ps: any[]) => `<b>${ps[0]?.axisValue}</b><br/>` + ps.map(p => `${p.marker}${p.seriesName} <b style="float:right;margin-left:16px">${p.value == null ? '—' : opts.unit(p.value)}</b>`).join('<br/>') },
-    legend: series.length > 1 ? { type: 'scroll', top: 0 } : undefined,
-    grid: { left: 58, right: 16, top: series.length > 1 ? 34 : 14, bottom: opts.zoom ? 56 : 28 },
+    legend: series.length > 1 ? { type: 'plain', top: 0, itemGap: 8, textStyle: { fontSize: 11 } } : undefined,
+    grid: { left: 58, right: 16, top: series.length > 1 ? (opts.wrapLegend || series.length > 2 ? 52 : 34) : 14, bottom: opts.zoom ? 56 : 28 },
     xAxis: { type: 'category', data: dates, boundaryGap: false },
     yAxis: { type: 'value', scale: opts.scale ?? true, axisLabel: { formatter: opts.axis ?? opts.unit } },
     dataZoom: opts.zoom ? [{ type: 'inside' }, { type: 'slider' }] : [{ type: 'inside' }],
@@ -105,7 +105,7 @@ export function Futures() {
         <Kpi label="Correlation to index" value={k.corrIndex?.toFixed(4) ?? '—'} delta={`beta ${k.betaIndex?.toFixed(3)} · tracking error ${pct(k.trackingError)} · ${k.n} sessions`} />
       </div>
 
-      <Card className="c12" title="Price" sub="index points · dotted lines = contract rolls · the IVV proxy index is rebased to the futures price at the period start" note={data.note}>
+      <Card className="c12" title="Price" sub="index points · dotted lines = contract rolls · the IVV proxy index is rebased to the futures price at the period start" note={<>{data.note} IVV proxy index: {data.indexNote}</>}>
         <Chart option={price} height={380} group="fut" />
       </Card>
       <Card className="c6" title="Basis and premium" sub="basis points of spot · the 1M premium follows the market carry over 30 days">
@@ -126,7 +126,6 @@ export function Futures() {
       <Card className="c12" title="Daily futures series" sub={`${ser.length} sessions · front contracts ${data.rolls.map((r: any) => r.contract).join(', ')}`}>
         <DataTable rows={[...ser].reverse()} cols={cols as any} csvName="sp500_futures_1m" maxHeight={420} />
       </Card>
-      <div className="c12 muted">{meta && data.indexNote}</div>
     </div>
   );
 }

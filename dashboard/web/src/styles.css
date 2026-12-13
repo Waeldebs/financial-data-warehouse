@@ -76,8 +76,15 @@ button, input, select { font: inherit; color: inherit; }
   .scrim { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 55; }
   .topbar { padding: 6px 10px; gap: 6px; }
   .topbar h1 { font-size: 14px; margin: 0; }
-  .topbar .period { flex-wrap: nowrap; overflow-x: auto; width: 100%; order: 5; }
-  .topbar .period > * { flex: none; }
+  .topbar .period { flex-wrap: wrap; width: 100%; order: 5; row-gap: 6px; }
+  .topbar .period > .seg { flex: none; }
+  .topbar .period > .ctl { flex: 1 1 40%; min-width: 0; }
+  .topbar .period input[type=date] { width: 100%; min-width: 0; font-size: 12px; padding: 3px 4px; }
+  .tbl .mh { display: none; }
+  .tbl td:first-child, .tbl th:first-child { position: sticky; left: 0; background: var(--surface); z-index: 2; }
+  .tbl th:first-child { background: var(--surface-2); z-index: 3; }
+  .seg { flex-wrap: wrap; }
+  .row { flex-wrap: wrap; }
   .snapbadge { display: none !important; }
   .content { padding: 10px 8px 32px; }
   .grid { gap: 8px; }

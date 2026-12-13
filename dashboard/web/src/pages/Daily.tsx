@@ -34,13 +34,14 @@ export function Daily() {
         <ProxyBadge />
       </div>
       {d.error ? <div className="c12"><ErrorBox error={d.error} /></div> : !data ? <div className="c12"><Loading /></div> : (<>
+        {data.firstSessionAsked && <div className="c12 note">{data.firstSessionAsked} is the first IVV session in the warehouse, so it has no previous session to compare with. Showing the next move instead: {data.prev} → {data.date}.</div>}
         <div className="c12 kpis">
           <Kpi label="Index day return (proxy TR)" value={fmt.ret(data.indexReturn)} cls={cls(data.indexReturn)} delta={`price coverage ${fmt.pct(data.coverage * 100, 1)} of equity weight`} />
           <Kpi label="Breadth" value={<span><span className="up">{data.breadth.up}</span> / <span className="down">{data.breadth.down}</span></span>} delta={`advancers / decliners · ${data.breadth.flat} unchanged`} />
           <Kpi label="Top contributor" value={best?.ticker ?? '—'} delta={best && `${(best.contribution * 100).toFixed(1)} bp · ${fmt.ret(best.ret)}`} />
           <Kpi label="Top detractor" value={worst?.ticker ?? '—'} delta={worst && `${(worst.contribution * 100).toFixed(1)} bp · ${fmt.ret(worst.ret)}`} />
           <Kpi label="Index changes" value={`${data.entered.length} in · ${data.left.length} out`} delta={data.idChanges.length ? `${data.idChanges.length} identifier change(s)` : 'vs previous session'} />
-          <Kpi label="Best sector" value={(() => { const x = data.sectors.filter((x: any) => x.ret != null).sort((a: any, b: any) => b.ret - a.ret)[0]; return x ? x.sector : '—'; })()} delta={(() => { const x = data.sectors.filter((x: any) => x.ret != null).sort((a: any, b: any) => b.ret - a.ret); return x.length ? `${fmt.ret(x[0].ret)} · worst ${x[x.length - 1].sector} ${fmt.ret(x[x.length - 1].ret)}` : ''; })()} />
+          <Kpi label="Best · worst sector" value={(() => { const x = data.sectors.filter((x: any) => x.ret != null).sort((a: any, b: any) => b.ret - a.ret)[0]; return x ? <span className={cls(x.ret)}>{fmt.ret(x.ret)}</span> : '—'; })()} delta={(() => { const x = data.sectors.filter((x: any) => x.ret != null).sort((a: any, b: any) => b.ret - a.ret); return x.length ? `${x[0].sector} · worst ${x[x.length - 1].sector} ${fmt.ret(x[x.length - 1].ret)}` : ''; })()} />
         </div>
 
         <Card className="c8" title="Day heatmap" sub="area = IVV weight · colour = day return (±3% scale) · click a company to open it">

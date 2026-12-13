@@ -105,6 +105,8 @@ function withTheme(opt: any, theme: 'dark' | 'light') {
 }
 
 // ---------------- Data table ----------------
+/** Long text columns hidden on phones so the numbers fit (the ticker stays). */
+const MH = new Set(['name', 'sector', 'exchange', 'country', 'isin', 'security_key']);
 export interface Col<T> { key: string; label: string; num?: boolean; render?: (r: T) => React.ReactNode; value?: (r: T) => any; width?: number; csv?: (r: T) => any; csvLabel?: string }
 export function DataTable<T extends Record<string, any>>({ rows, cols, onRow, selected, maxHeight = 420, search = true, csvName, initialSort, pageSize = 200, extra }: {
   rows: T[]; cols: Col<T>[]; onRow?: (r: T) => void; selected?: (r: T) => boolean; maxHeight?: number | string; search?: boolean; csvName?: string; initialSort?: [string, 'asc' | 'desc']; pageSize?: number; extra?: React.ReactNode;
@@ -147,14 +149,14 @@ export function DataTable<T extends Record<string, any>>({ rows, cols, onRow, se
       <div className="tbl-wrap" style={{ maxHeight }}>
         <table className="tbl">
           <thead><tr>{cols.map(c => (
-            <th key={c.key} className={c.num ? 'n' : ''} style={c.width ? { width: c.width } : undefined}
+            <th key={c.key} className={`${c.num ? 'n' : ''} ${MH.has(c.key) ? 'mh' : ''}`} style={c.width ? { width: c.width } : undefined}
               onClick={() => setSort(s => (s?.[0] === c.key ? [c.key, s[1] === 'asc' ? 'desc' : 'asc'] : [c.key, c.num ? 'desc' : 'asc']))}>
               {c.label}{sort?.[0] === c.key ? (sort[1] === 'asc' ? ' ▲' : ' ▼') : ''}
             </th>))}</tr></thead>
           <tbody>
             {shown.slice(0, limit).map((r, i) => (
               <tr key={i} className={`${onRow ? 'click' : ''} ${selected?.(r) ? 'sel' : ''}`} onClick={() => onRow?.(r)}>
-                {cols.map(c => <td key={c.key} className={c.num ? 'n' : ''}>{c.render ? c.render(r) : fmtCell(val(c, r))}</td>)}
+                {cols.map(c => <td key={c.key} className={`${c.num ? 'n' : ''} ${MH.has(c.key) ? 'mh' : ''}`}>{c.render ? c.render(r) : fmtCell(val(c, r))}</td>)}
               </tr>
             ))}
           </tbody>

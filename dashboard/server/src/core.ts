@@ -112,7 +112,8 @@ export class WarehouseCore {
       if (a.ticker) this.latestTicker.set(a.security_id, a.ticker);
     }
     this.instrumentLines = new Set();
-    for (const a of this.attributes.values()) {
+    // Judge by the latest name/ticker: a stock that first traded "when issued" (HWM, VTRS, VYLR) is a normal constituent afterwards.
+    for (const a of this.latestAttr.values()) {
       if (/WARRAN|RIGHTS|CONTRA|CASH ACCRUAL|DUMMY STOCK|WHEN ISSUED/i.test(a.name ?? '') || /(\/| )(WS|WI|RT)\b/.test(a.ticker ?? '') || this.securities.get(a.security_id)?.security_type === 'WARRANT')
         this.instrumentLines.add(a.security_id);
     }
