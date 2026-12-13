@@ -23,6 +23,46 @@ python scripts/ishares_load.py --fund IVV --upload-raw           # skips dates a
 Both scripts are idempotent and resumable: rerun them any time; only new or changed
 dates are processed. Each date is written atomically by `ingest_fund_holdings()`.
 
+### Daily prices (Yahoo Finance via yfinance)
+Daily OHLC, adjusted close, volume, dividends and splits from 2019-01-02 for the
+equity securities already in the warehouse (every IVV constituent since 2019,
+including those that left the index).
+
+```bash
+python scripts/yahoo_prices.py --tickers AAPL,META,BRK.B   # any historical IVV ticker
+python scripts/yahoo_prices.py --all                       # whole universe
+```
+
+- **Symbol resolution**: each security's as-reported IVV tickers (newest first) are
+  converted to Yahoo symbols (`BRK B`/`BRK.B` -> `BRK-B`) and tried in order. A symbol is
+  accepted only if Yahoo's close, un-adjusted for later splits, matches IVV's own price
+  on >= 90% of shared dates (within 1%). This handles ticker changes (FB -> META) and
+  rejects reused tickers (e.g. `PARA` now returns a different price history).
+- **Renamed companies**: if a security's own tickers fail, tickers of securities IVV
+  reported under the same company name are tried (BBT -> TFC, FLT -> CPAY).
+- **Delisted names** Yahoo no longer serves (TWTR, ATVI, ...) are recorded as
+  `not_found` (or `mismatch` when Yahoo keeps only a 1-day stub) in `security_price_map`,
+  with IVV days, missing days and >1% discrepancy days. Retry them with `--retry-missing`.
+  Their IVV prices stay available, unmixed, in the view `ivv_security_prices`;
+  `price_vs_ivv` compares the two sources day by day (split-aware).
+- **Storage guard**: the loader checks the database size every 25 securities and stops
+  above `--max-db-mb` (default 450). Mappings are saved every 10 securities, so an
+  interrupted run resumes where it stopped.
+- **Spin-offs**: Yahoo books spin-offs as fractional "splits" (GE 1.04, 1.281, 1.253).
+  Do not use `stock_splits` to adjust share counts without checking the ratio.
+- **Listings, not securities**: prices are stored once per Yahoo listing
+  (`price_series`). Several securities can share one (ISIN changes: GE 2021, XOM 2026).
+- **Incremental**: mapped securities fetch only the last 10 days. If any overlapping
+  value changed (a new dividend re-bases Yahoo's adjusted close) or a new action
+  appears, the full history is refetched. Rows are only rewritten when they changed
+  (adjusted close within 1e-5 counts as unchanged: Yahoo jitters ~1e-6 between calls),
+  so re-runs write nothing. Rows dated today or later are dropped (unfinished session).
+- **Conventions** (Yahoo's): open/high/low/close and dividends are split-adjusted;
+  `adj_close` is split- and dividend-adjusted; split value = new shares per old share.
+
+Validation: `supabase/tests/daily_prices_checks.sql` (missing sessions, OHLC sanity,
+nulls, adjusted-close jumps outside dividend dates). Every `bad_*` column should be 0.
+
 ## Schema (`supabase/migrations`)
 
 | Table | Grain |
@@ -36,3 +76,14 @@ dates are processed. Each date is written atomically by `ingest_fund_holdings()`
 
 Views: `fund_holdings_detail` (everything joined, plus derived weights) and
 `security_ticker_history`. Raw source files are archived in the private Storage bucket `raw`.
+
+| Table (prices) | Grain |
+|---|---|
+| `price_series` | one row per vendor listing (e.g. Yahoo `BRK-B`); also the load ledger: first/last date, rows, last fetch |
+| `security_price_map` | one row per security and vendor: `verified` listing, or `not_found` / `mismatch`, with symbols tried and match stats vs IVV prices |
+| `daily_prices` | one row per listing and trading day: OHLC, adj close, volume |
+| `corporate_actions` | one row per listing, ex-date and type (`dividend`, `split`) |
+
+View: `security_daily_prices` (security -> verified listing -> daily rows, with
+`dividends` and `stock_splits` columns like yfinance).
+
