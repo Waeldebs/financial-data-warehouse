@@ -1,0 +1,359 @@
+import express, { Request, Response } from 'express';
+import { Warehouse, EQUITY } from './warehouse.ts';
+import { get, getAll, getPage, count, rpc, Row } from './rest.ts';
+
+const WEIGHT_NOTE = 'IVV proxy weights: iShares Core S&P 500 ETF holdings (units x price / fund total). Not official S&P Dow Jones index weights.';
+const INDEX_NOTE = 'Reconstructed from IVV holdings: previous-session IVV weights x Yahoo adjusted-close total returns, renormalised over covered equities. Not the official S&P 500 index level; excludes fees and cash drag.';
+
+const r6 = (x: number) => (Number.isFinite(x) ? Math.round(x * 1e6) / 1e6 : null);
+const qs = (req: Request, k: string) => (typeof req.query[k] === 'string' ? (req.query[k] as string) : undefined);
+
+export function api(w: Warehouse) {
+  const r = express.Router();
+  const ready = (_req: Request, res: Response, next: () => void) => {
+    if (w.status !== 'ready') return res.status(503).json({ status: w.status, progress: w.progress, error: w.error });
+    next();
+  };
+
+  r.get('/status', (_req, res) => res.json({ status: w.status, progress: w.progress, error: w.error, loadedAt: w.loadedAt }));
+  r.use(ready);
+
+  const range = (req: Request) => {
+    const t1 = w.snap(qs(req, 'end'));
+    const t0 = Math.min(w.snap(qs(req, 'start') ?? w.dates[0]), t1);
+    return [t0, t1] as const;
+  };
+
+  const holdingRow = (t: number, k: number) => {
+    const h = w.days[t], sid = h.sid[k], a = w.attr(h.aid[k]), s = w.securities.get(sid)!;
+    return {
+      security_id: sid, ticker: w.ticker(sid, h.aid[k]), name: a?.name ?? null, sector: a?.sector ?? null,
+      asset_class: s.asset_class, isin: s.isin, units: h.units[k], price: h.price[k], market_value: h.mv[k],
+      weight: r6(h.wd[k]), weight_published: h.wp[k], country: a?.country ?? null, exchange: a?.exchange ?? null,
+    };
+  };
+
+  /** Returns of every equity held at t1 between t0 and t1 (Yahoo adj close). */
+  const periodReturns = (t0: number, t1: number) => {
+    const c0 = w.calSnap(w.dates[t0]), c1 = w.calSnap(w.dates[t1]);
+    const h = w.days[t1], out = [];
+    for (let k = 0; k < h.sid.length; k++) {
+      const sid = h.sid[k];
+      if (w.securities.get(sid)?.asset_class !== EQUITY) continue;
+      const ret = c0 >= 0 && c1 >= 0 ? w.secReturn(sid, c0, c1) : null;
+      const row = holdingRow(t1, k);
+      out.push({ ...row, ret: ret == null ? null : r6(ret) });
+    }
+    return out;
+  };
+
+  r.get('/meta', (_req, res) => {
+    const D = w.dates.length - 1;
+    res.json({
+      fund: 'IVV', dates: w.dates, first: w.dates[0], last: w.dates[D], sectors: w.sectors,
+      calendarFirst: w.cal[0], calendarLast: w.cal[w.cal.length - 1], loadedAt: w.loadedAt,
+      notes: { weights: WEIGHT_NOTE, index: INDEX_NOTE, publishedFrom: '2024-03-27' },
+    });
+  });
+
+  // ---------- Overview ----------
+  r.get('/overview', (req, res) => {
+    const [t0, t1] = range(req);
+    const c = w.concentration;
+    const rows = periodReturns(t0, t1);
+    let lvl = 1, cov = 1;
+    for (let t = t0 + 1; t <= t1; t++) if (!isNaN(w.indexRet[t])) { lvl *= 1 + w.indexRet[t]; cov = Math.min(cov, w.indexCov[t]); }
+    const h = w.days[t1];
+    const nonEq = h.sid.map((_, k) => k).filter(k => w.securities.get(h.sid[k])?.asset_class !== EQUITY).map(k => holdingRow(t1, k));
+    res.json({
+      start: w.dates[t0], end: w.dates[t1],
+      kpi: {
+        constituents: c.n[t1], top5: r6(c.top5[t1]), top10: r6(c.top10[t1]), hhi: r6(c.hhi[t1]), effectiveN: r6(1 / c.hhi[t1]),
+        equityWeight: r6(c.eqWeight[t1]), periodReturn: r6(lvl - 1), minCoverage: r6(cov),
+        constituentsStart: c.n[t0], top10Start: r6(c.top10[t0]),
+      },
+      sectors: w.sectors.map(s => ({ sector: s, weight: r6(w.sectorWeights.get(s)![t1]), weightStart: r6(w.sectorWeights.get(s)![t0]) })).filter(s => (s.weight ?? 0) > 0 || (s.weightStart ?? 0) > 0),
+      constituents: rows, nonEquity: nonEq, notes: { weights: WEIGHT_NOTE },
+    });
+  });
+
+  r.get('/index', (req, res) => {
+    const [t0, t1] = range(req);
+    const out: { date: string; level: number | null; ret: number | null; coverage: number | null }[] = [];
+    let lvl = 100;
+    for (let t = t0; t <= t1; t++) {
+      if (t > t0 && !isNaN(w.indexRet[t])) lvl *= 1 + w.indexRet[t];
+      out.push({ date: w.dates[t], level: r6(lvl), ret: t > t0 ? r6(w.indexRet[t]) : null, coverage: t > t0 ? r6(w.indexCov[t]) : null });
+    }
+    const sectors: Record<string, (number | null)[]> = {};
+    for (const s of w.sectors) {
+      let l = 100; const arr = w.sectorRet.get(s)!;
+      sectors[s] = [];
+      for (let t = t0; t <= t1; t++) { if (t > t0 && !isNaN(arr[t])) l *= 1 + arr[t]; sectors[s].push(r6(l)); }
+    }
+    res.json({ series: out, sectors, note: INDEX_NOTE });
+  });
+
+  r.get('/concentration', (req, res) => {
+    const [t0, t1] = range(req);
+    const c = w.concentration, out = [];
+    for (let t = t0; t <= t1; t++) out.push({ date: w.dates[t], n: c.n[t], top5: r6(c.top5[t]), top10: r6(c.top10[t]), hhi: r6(c.hhi[t]), effectiveN: r6(1 / c.hhi[t]) });
+    res.json(out);
+  });
+
+  r.get('/sectors/history', (req, res) => {
+    const [t0, t1] = range(req);
+    res.json({ dates: w.dates.slice(t0, t1 + 1), sectors: Object.fromEntries(w.sectors.map(s => [s, Array.from(w.sectorWeights.get(s)!.slice(t0, t1 + 1), r6)])) });
+  });
+
+  r.get('/sectors/:sector', (req, res) => {
+    const [t0, t1] = range(req);
+    const sector = req.params.sector;
+    const rows = periodReturns(t0, t1).filter(x => x.sector === sector);
+    // contribution to sector return (start weight x return) approximated with end-date membership
+    const arr = w.sectorRet.get(sector);
+    let l = 1; if (arr) for (let t = t0 + 1; t <= t1; t++) if (!isNaN(arr[t])) l *= 1 + arr[t];
+    // constituent count history
+    const counts: number[] = [];
+    for (let t = t0; t <= t1; t++) { const h = w.days[t]; let n = 0; for (let k = 0; k < h.sid.length; k++) if (w.attr(h.aid[k])?.sector === sector && w.securities.get(h.sid[k])?.asset_class === EQUITY) n++; counts.push(n); }
+    rows.sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0));
+    const sw = w.sectorWeights.get(sector)?.[t1] ?? 0;
+    let hhi = 0; for (const x of rows) hhi += ((x.weight ?? 0) / sw) ** 2;
+    res.json({ sector, start: w.dates[t0], end: w.dates[t1], periodReturn: r6(l - 1), weight: r6(sw), hhi: r6(hhi), effectiveN: r6(1 / hhi), constituents: rows, counts: { dates: w.dates.slice(t0, t1 + 1), n: counts } });
+  });
+
+  /** Weight history of the top N securities at the end date (stacked area). */
+  r.get('/weights/top', (req, res) => {
+    const [t0, t1] = range(req);
+    const n = Math.min(Number(qs(req, 'n') ?? 10), 50);
+    const sector = qs(req, 'sector');
+    const h = w.days[t1];
+    const ks = h.sid.map((_, k) => k).filter(k => w.securities.get(h.sid[k])?.asset_class === EQUITY && (!sector || w.attr(h.aid[k])?.sector === sector));
+    ks.sort((a, b) => h.wd[b] - h.wd[a]);
+    const top = ks.slice(0, n).map(k => h.sid[k]);
+    const step = Math.max(1, Math.ceil((t1 - t0 + 1) / 600));
+    const idx: number[] = []; for (let t = t0; t <= t1; t += step) idx.push(t); if (idx[idx.length - 1] !== t1) idx.push(t1);
+    res.json({
+      dates: idx.map(t => w.dates[t]),
+      series: top.map(sid => ({ security_id: sid, ticker: w.ticker(sid), name: w.latestAttr.get(sid)?.name, data: idx.map(t => r6(w.weightPanel.get(sid)![t])) })),
+      others: idx.map(t => r6((sector ? w.sectorWeights.get(sector)![t] : w.concentration.eqWeight[t]) - top.reduce((s, sid) => s + (w.weightPanel.get(sid)![t] || 0), 0))),
+    });
+  });
+
+  // ---------- Composition ----------
+  r.get('/composition', (req, res) => {
+    const t = w.snap(qs(req, 'date'));
+    const h = w.days[t];
+    res.json({ date: w.dates[t], rows: h.sid.map((_, k) => holdingRow(t, k)), note: WEIGHT_NOTE });
+  });
+
+  r.get('/composition/compare', (req, res) => {
+    const ta = w.snap(qs(req, 'a')), tb = w.snap(qs(req, 'b'));
+    const map = new Map<number, any>();
+    for (const [t, side] of [[ta, 'a'], [tb, 'b']] as const) {
+      const h = w.days[t];
+      for (let k = 0; k < h.sid.length; k++) {
+        if (w.securities.get(h.sid[k])?.asset_class !== EQUITY) continue;
+        const row = holdingRow(t, k);
+        const cur = map.get(row.security_id) ?? { security_id: row.security_id, ticker: row.ticker, name: row.name, sector: row.sector, weight_a: null, weight_b: null };
+        cur[`weight_${side}`] = row.weight; if (side === 'b') { cur.ticker = row.ticker; cur.name = row.name; cur.sector = row.sector; }
+        map.set(row.security_id, cur);
+      }
+    }
+    const ca = w.calSnap(w.dates[ta]), cb = w.calSnap(w.dates[tb]);
+    // Same company under a new identifier (ISIN change) appears as entered + left: flag both sides.
+    const norm = (n: string | null) => (n ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const vals = [...map.values()];
+    const addedNames = new Set(vals.filter(x => x.weight_a == null).map(x => norm(x.name)));
+    const removedNames = new Set(vals.filter(x => x.weight_b == null).map(x => norm(x.name)));
+    const rows = vals.map(x => ({ ...x, idChange: (x.weight_a == null && removedNames.has(norm(x.name))) || (x.weight_b == null && addedNames.has(norm(x.name))) })).map(x => ({ ...x, change: r6((x.weight_b ?? 0) - (x.weight_a ?? 0)), status: x.weight_a == null ? 'added' : x.weight_b == null ? 'removed' : 'held', ret: x.weight_a != null && x.weight_b != null ? r6(w.secReturn(x.security_id, ca, cb) ?? NaN) : null }));
+    const sectors = w.sectors.map(s => ({ sector: s, weight_a: r6(w.sectorWeights.get(s)![ta]), weight_b: r6(w.sectorWeights.get(s)![tb]) }));
+    res.json({ a: w.dates[ta], b: w.dates[tb], rows, sectors, summary: { added: rows.filter(r => r.status === 'added' && !r.idChange).length, removed: rows.filter(r => r.status === 'removed' && !r.idChange).length, idChanges: rows.filter(r => r.idChange).length, held: rows.filter(r => r.status === 'held').length } });
+  });
+
+  /** Entries and exits between consecutive sessions. Identifier changes (same name on both sides) are flagged. */
+  r.get('/composition/changes', (req, res) => {
+    const [t0, t1] = range(req);
+    const d0 = w.dates[t0], d1 = w.dates[t1];
+    const info = (sid: number, t: string) => ({ security_id: sid, ticker: w.ticker(sid), name: w.latestAttr.get(sid)?.name ?? null, sector: w.latestAttr.get(sid)?.sector ?? null, weight: r6(w.weightPanel.get(sid)![w.dateIdx.get(t)!]) });
+    const events = w.changes.filter(c => c.date > d0 && c.date <= d1).map(c => {
+      const added = c.added.map(s => info(s, c.date)), removed = c.removed.map(s => info(s, c.prev));
+      const norm = (n: string | null) => (n ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const remNames = new Set(removed.map(x => norm(x.name)));
+      const idChange = added.filter(a => remNames.has(norm(a.name))).map(a => a.name);
+      return { date: c.date, prev: c.prev, added, removed, identifierChanges: idChange };
+    });
+    res.json({ start: d0, end: d1, events });
+  });
+
+  // ---------- Securities / Stock explorer ----------
+  r.get('/securities', (_req, res) => {
+    const D = w.dates.length - 1;
+    const rows = [...w.securities.values()].map(s => {
+      const a = w.latestAttr.get(s.security_id), pm = w.priceMap.get(s.security_id);
+      const tickers = [...new Set([...w.attributes.values()].filter(x => x.security_id === s.security_id && x.ticker).map(x => x.ticker))];
+      return {
+        security_id: s.security_id, ticker: w.ticker(s.security_id), name: a?.name ?? null, sector: a?.sector ?? null, asset_class: s.asset_class, isin: s.isin,
+        tickers, first_held: w.firstHeld.get(s.security_id) ?? null, last_held: w.lastHeld.get(s.security_id) ?? null,
+        current: w.lastHeld.get(s.security_id) === w.dates[D], weight: r6(w.weightPanel.get(s.security_id)?.[D] ?? NaN),
+        price_status: pm?.status ?? null, symbol: pm?.series_id != null ? w.series.get(pm.series_id)?.symbol ?? null : null,
+      };
+    });
+    res.json(rows);
+  });
+
+  r.get('/stock/:id', async (req, res) => {
+    const sid = Number(req.params.id);
+    const s = w.securities.get(sid);
+    if (!s) return res.status(404).json({ error: 'unknown security' });
+    const pm = w.priceMap.get(sid) ?? null;
+    const series = pm?.series_id != null ? w.series.get(pm.series_id) ?? null : null;
+    const attrs = [...w.attributes.values()].filter(a => a.security_id === sid).sort((a, b) => a.first_seen.localeCompare(b.first_seen));
+    const tickerHist = await get(`security_ticker_history?security_id=eq.${sid}&order=first_seen`).catch(() => []);
+    const wp = w.weightPanel.get(sid);
+    const weights: { date: string; weight: number | null; price_ivv: number | null; units: number | null; weight_published: number | null }[] = [];
+    if (wp) for (let t = 0; t < w.dates.length; t++) if (!isNaN(wp[t])) {
+      const h = w.days[t], k = h.sid.indexOf(sid);
+      weights.push({ date: w.dates[t], weight: r6(wp[t]), price_ivv: h.price[k], units: h.units[k], weight_published: h.wp[k] });
+    }
+    let prices: any = null, actions: Row[] = [];
+    if (series && w.ohlcv.has(series.series_id)) {
+      const p = w.ohlcv.get(series.series_id)!;
+      prices = { d: p.d, o: p.o, h: p.h, l: p.l, c: p.c, a: p.a, v: p.v };
+      actions = await getAll(`corporate_actions?select=ex_date,action_type,value,split_class,ivv_units_ratio&series_id=eq.${series.series_id}&order=ex_date`).catch(() => []);
+    }
+    res.json({
+      security: s, latest: w.latestAttr.get(sid) ?? null, ticker: w.ticker(sid), attributes: attrs, tickerHistory: tickerHist,
+      priceMap: pm, series, prices, actions, weights,
+      first_held: w.firstHeld.get(sid) ?? null, last_held: w.lastHeld.get(sid) ?? null,
+      notes: { weights: WEIGHT_NOTE, prices: pm?.status === 'verified' ? 'Yahoo Finance daily OHLCV (split-adjusted close; adj. close also dividend-adjusted).' : 'No verified Yahoo listing: only IVV-reported prices are available.' },
+    });
+  });
+
+  /** Normalised total-return comparison of several securities. */
+  r.get('/compare', (req, res) => {
+    const ids = (qs(req, 'ids') ?? '').split(',').map(Number).filter(Boolean).slice(0, 10);
+    const start = qs(req, 'start') ?? w.cal[0], end = qs(req, 'end') ?? w.cal[w.cal.length - 1];
+    const c0 = Math.max(0, w.calSnap(start)), c1 = w.calSnap(end);
+    const dates = w.cal.slice(c0, c1 + 1);
+    const series = ids.map(sid => {
+      const pm = w.priceMap.get(sid);
+      const a = pm?.series_id != null ? w.adj.get(pm.series_id) : undefined;
+      let base = NaN;
+      const data = dates.map((_, i) => {
+        const v = a ? a[c0 + i] : NaN;
+        if (isNaN(base) && v > 0) base = v;
+        return v > 0 ? r6(100 * v / base) : null;
+      });
+      const wp = w.weightPanel.get(sid);
+      const weights = dates.map(d => { const t = w.dateIdx.get(d); return t != null && wp ? r6(wp[t]) : null; });
+      return { security_id: sid, ticker: w.ticker(sid), name: w.latestAttr.get(sid)?.name ?? null, available: !!a, data, weights };
+    });
+    res.json({ dates, series });
+  });
+
+  // ---------- Data quality ----------
+  r.get('/quality', async (_req, res) => {
+    const c = w.concentration;
+    const coverage = w.dates.map((d, t) => ({ date: d, rows: w.days[t].sid.length, equities: c.n[t], equityWeight: r6(c.eqWeight[t]), yahooCoverage: r6(w.indexCov[t]), publishedRows: c.pubN[t], maxPubDiff: r6(c.pubDiffMax[t]) }));
+    const statusCounts: Record<string, number> = {};
+    for (const l of w.ledger) { const k = l.status === 'loaded' && !l.is_session ? 'stale_snapshot' : l.status; statusCounts[k] = (statusCounts[k] ?? 0) + 1; }
+    const priceStatus: Record<string, number> = {};
+    for (const p of w.priceMap.values()) priceStatus[p.status] = (priceStatus[p.status] ?? 0) + 1;
+    const unmapped = [...w.priceMap.values()].filter(p => p.status !== 'verified').map(p => ({ ...p, ticker: w.ticker(p.security_id), name: w.latestAttr.get(p.security_id)?.name ?? null, first_held: w.firstHeld.get(p.security_id) ?? null, last_held: w.lastHeld.get(p.security_id) ?? null }));
+    const discrepancies = [...w.priceMap.values()].filter(p => p.status === 'verified' && (p.discrepancy_days ?? 0) > 0).map(p => ({ security_id: p.security_id, ticker: w.ticker(p.security_id), name: w.latestAttr.get(p.security_id)?.name ?? null, symbol: p.series_id != null ? w.series.get(p.series_id)?.symbol : null, overlap_days: p.overlap_days, discrepancy_days: p.discrepancy_days, match_pct: p.match_pct, median_diff_pct: p.median_diff_pct, missing_days: p.missing_days, match_method: p.match_method })).sort((a, b) => (b.discrepancy_days ?? 0) - (a.discrepancy_days ?? 0));
+    const equityIds = [...w.securities.values()].filter(s => s.asset_class === EQUITY).map(s => s.security_id);
+    const tables = ['fund_holdings', 'daily_prices', 'corporate_actions', 'securities', 'security_attributes', 'fund_holding_dates', 'price_series', 'security_price_map'];
+    const [dbBytes, ...counts] = await Promise.all([rpc<number>('warehouse_db_bytes').catch(() => null), ...tables.map(t => count(t).catch(() => null))]);
+    const lastLoaded = w.ledger.reduce((m, l) => (l.loaded_at && l.loaded_at > m ? l.loaded_at : m), '');
+    const lastPrice = [...w.series.values()].reduce((m, s) => (s.last_fetched_at > m ? s.last_fetched_at : m), '');
+    res.json({
+      summary: {
+        ledger: statusCounts, sessions: w.dates.length, first: w.dates[0], last: w.dates[w.dates.length - 1],
+        securities: w.securities.size, equities: equityIds.length, priceStatus, priceSeries: w.series.size,
+        dbBytes, dbLimitBytes: 500 * 1024 * 1024, lastHoldingsLoad: lastLoaded, lastPriceFetch: lastPrice, dashboardCache: w.loadedAt,
+        publishedFrom: w.dates.find((_, t) => c.pubN[t] > 0) ?? null,
+      },
+      tables: tables.map((t, i) => ({ table: t, rows: counts[i] })),
+      missingDates: w.ledger.filter(l => l.status !== 'loaded' || !l.is_session).map(l => ({ date: l.as_of_date, status: l.status, is_session: l.is_session, row_count: l.row_count })),
+      coverage, unmapped, discrepancies,
+    });
+  });
+
+  r.get('/quality/discrepancy/:id', async (req, res) => {
+    const rows = await getAll(`price_vs_ivv?select=trade_date,ivv_close,yahoo_close_unadjusted,diff_pct&security_id=eq.${Number(req.params.id)}&order=trade_date`);
+    res.json(rows);
+  });
+
+  // ---------- Raw data explorer (server-side paging, GET-only passthrough) ----------
+  const RAW: Record<string, { order: string; big?: boolean }> = {
+    fund_holdings_detail: { order: 'as_of_date.desc,weight_pct_derived.desc.nullslast', big: true },
+    fund_holdings: { order: 'as_of_date.desc,security_id', big: true },
+    daily_prices: { order: 'series_id,trade_date.desc', big: true },
+    security_daily_prices: { order: 'security_id,trade_date.desc', big: true },
+    price_vs_ivv: { order: 'security_id,trade_date.desc', big: true },
+    ivv_security_prices: { order: 'security_id,trade_date.desc', big: true },
+    corporate_actions: { order: 'ex_date.desc' },
+    securities: { order: 'security_id' },
+    security_attributes: { order: 'attribute_id' },
+    security_ticker_history: { order: 'security_id,first_seen' },
+    fund_holding_dates: { order: 'as_of_date.desc' },
+    fund_daily_totals: { order: 'as_of_date.desc' },
+    price_series: { order: 'series_id' },
+    security_price_map: { order: 'security_id' },
+    yahoo_coverage_by_date: { order: 'as_of_date.desc' },
+    funds: { order: 'fund_id' },
+    data_sources: { order: 'source_id' },
+  };
+  const OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'ilike', 'is']);
+  const ident = /^[a-z_][a-z0-9_]*$/;
+  const buildQuery = (req: Request) => {
+    const table = String(req.params.table);
+    const cfg = RAW[table]; if (!cfg) throw Object.assign(new Error('table not allowed'), { status: 400 });
+    const parts = ['select=*'];
+    const filters = ([] as string[]).concat((req.query.f as any) ?? []);
+    for (const f of filters) {
+      const m = /^([a-z_][a-z0-9_]*)\.([a-z]+)\.(.*)$/s.exec(String(f));
+      if (!m || !OPS.has(m[2])) throw Object.assign(new Error(`bad filter ${f}`), { status: 400 });
+      const val = m[2] === 'ilike' ? `*${m[3].replace(/[*,()]/g, '')}*` : m[3];
+      parts.push(`${m[1]}=${m[2]}.${encodeURIComponent(val)}`);
+    }
+    const sort = qs(req, 'sort');
+    if (sort) {
+      const [col, dir] = sort.split('.');
+      if (!ident.test(col) || !['asc', 'desc'].includes(dir ?? 'asc')) throw Object.assign(new Error('bad sort'), { status: 400 });
+      parts.push(`order=${col}.${dir ?? 'asc'}.nullslast`);
+    } else parts.push(`order=${cfg.order}`);
+    return { table, cfg, q: `${table}?${parts.join('&')}` };
+  };
+
+  r.get('/raw', (_req, res) => res.json(Object.keys(RAW)));
+  r.get('/raw/:table', async (req, res) => {
+    try {
+      const { cfg, q } = buildQuery(req);
+      const offset = Math.max(0, Number(qs(req, 'offset') ?? 0)), limit = Math.min(1000, Math.max(1, Number(qs(req, 'limit') ?? 100)));
+      const hasFilter = !!req.query.f;
+      const page = await getPage(q, offset, limit, cfg.big && !hasFilter ? 'planned' : hasFilter && cfg.big ? 'estimated' : 'exact');
+      res.json({ ...page, offset, limit, countKind: cfg.big ? 'estimate' : 'exact' });
+    } catch (e: any) { res.status(e.status ?? 500).json({ error: e.message }); }
+  });
+  r.get('/raw/:table/csv', async (req, res) => {
+    try {
+      const { table, q } = buildQuery(req);
+      const max = Math.min(Number(qs(req, 'max') ?? 50000), 200000);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${table}.csv"`);
+      let cols: string[] | null = null;
+      const esc = (v: any) => { if (v == null) return ''; const s = typeof v === 'object' ? JSON.stringify(v) : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+      for (let off = 0; off < max; off += 1000) {
+        const rows = await get(q, [off, Math.min(off + 999, max - 1)]);
+        if (!cols && rows.length) { cols = Object.keys(rows[0]); res.write(cols.join(',') + '\n'); }
+        for (const row of rows) res.write(cols!.map(c => esc(row[c])).join(',') + '\n');
+        if (rows.length < 1000) break;
+      }
+      res.end();
+    } catch (e: any) { if (!res.headersSent) res.status(e.status ?? 500).json({ error: e.message }); else res.end(); }
+  });
+
+  return r;
+}

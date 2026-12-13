@@ -1,0 +1,28 @@
+{
+  "name": "sp500-intelligence-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"tsx watch server/src/index.ts\" \"vite\"",
+    "build": "vite build && tsc -p server --noEmit",
+    "start": "NODE_ENV=production tsx server/src/index.ts",
+    "typecheck": "tsc -p server --noEmit && tsc -p web --noEmit",
+    "smoke": "tsx server/test/smoke.ts"
+  },
+  "dependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "echarts": "^6.1.0",
+    "express": "^5.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}
