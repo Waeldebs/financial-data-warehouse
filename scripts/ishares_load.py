@@ -28,7 +28,7 @@ import requests
 
 from ishares_common import FUNDS, RAW_DIR, holdings_url, load_raw, parse_holdings, sha256
 
-URL = os.environ.get("SUPABASE_URL", "https://faqmnhogumfpfrklbzmm.supabase.co").rstrip("/")
+URL = os.environ.get("SUPABASE_URL", "https://tjjzzxeaxstiyvovntxd.supabase.co").rstrip("/")
 KEY = os.environ.get("SUPABASE_SECRET_KEY")
 
 
