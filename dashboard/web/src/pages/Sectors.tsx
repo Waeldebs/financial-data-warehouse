@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useApi, useApp, q, fmt, cls, sectorColor } from '../lib.tsx';
 import { Card, Chart, DataTable, Loading, ProxyBadge, WeightBar } from '../components.tsx';
 import { stackedArea, perfLines, treemap, hbars } from '../charts.ts';
@@ -9,14 +9,22 @@ export function Sectors() {
   const idx = useApi<any>(q('index', { start: s.start, end: s.end }));
   const ov = useApi<any>(q('overview', { start: s.start, end: s.end }));
   const det = useApi<any>(s.sector ? q(`sectors/${encodeURIComponent(s.sector)}`, { start: s.start, end: s.end }) : null);
-  const top = useApi<any>(s.sector ? q('weights/top', { start: s.start, end: s.end, n: 10, sector: s.sector }) : null);
+  const top = useApi<any>(s.sector ? q('weights/top', { start: s.start, end: s.end, n: 8, sector: s.sector }) : null);
 
   const sectors: string[] = (meta.sectors ?? []).filter(x => x !== 'Other' && x !== 'Unknown');
+  const [allLines, setAllLines] = useState(false);
+  // Default: index + the selected sector, or the three largest sectors; "All" shows every sector.
+  const shownSectors = useMemo(() => {
+    if (allLines) return sectors;
+    if (s.sector) return [s.sector];
+    const last = hist.data ? (x: string) => hist.data.sectors[x]?.[hist.data.sectors[x].length - 1] ?? 0 : () => 0;
+    return [...sectors].sort((a, b) => last(b) - last(a)).slice(0, 3);
+  }, [allLines, s.sector, hist.data]);
   const areaOpt = useMemo(() => hist.data && stackedArea(hist.data.dates, sectors.map(x => ({ name: x, data: hist.data.sectors[x], color: sectorColor(x, theme) })), theme, { zoom: true, selected: s.sector }), [hist.data, theme, s.sector]);
   const perfOpt = useMemo(() => idx.data && perfLines(idx.data.series.map((x: any) => x.date), [
     { name: 'IVV proxy (all)', data: idx.data.series.map((x: any) => x.level), color: theme === 'dark' ? '#e8eaed' : '#16191d' },
-    ...sectors.filter(x => !s.sector || x === s.sector).map(x => ({ name: x, data: idx.data.sectors[x], color: sectorColor(x, theme) })),
-  ], theme, { zoom: true }), [idx.data, theme, s.sector]);
+    ...shownSectors.map(x => ({ name: x, data: idx.data.sectors[x], color: sectorColor(x, theme) })),
+  ], theme, { zoom: true }), [idx.data, theme, shownSectors]);
 
   // Sector summary table
   const table = useMemo(() => {
@@ -45,24 +53,25 @@ export function Sectors() {
       <Card className="c7" title="Historical sector weights" sub="stacked, % of fund">
         {!areaOpt ? <Loading /> : <Chart option={areaOpt} height={380} onClick={p => set({ sector: s.sector === p.seriesName ? null : p.seriesName })} />}
       </Card>
-      <Card className="c5" title="Sector performance" sub="rebased 100 · reconstructed total return" note={meta.notes.index}>
+      <Card className="c5" title="Sector performance" sub={allLines ? 'all sectors' : s.sector ? 'vs index' : 'index + 3 largest sectors'} note={meta.notes.index}
+        tools={<div className="seg"><button className={!allLines ? 'on' : ''} onClick={() => setAllLines(false)}>Focus</button><button className={allLines ? 'on' : ''} onClick={() => setAllLines(true)}>All</button></div>}>
         {!perfOpt ? <Loading /> : <Chart option={perfOpt} height={346} onClick={p => p.seriesName && !p.seriesName.startsWith('IVV') && set({ sector: p.seriesName })} />}
       </Card>
       <Card className="c4" title="Period return by sector">
-        {!retBars ? <Loading /> : <Chart option={retBars} height={300} onClick={p => set({ sector: s.sector === p.name ? null : p.name })} />}
+        {!retBars ? <Loading /> : <Chart option={retBars} height={360} onClick={p => set({ sector: s.sector === p.name ? null : p.name })} />}
       </Card>
       <Card className="c4" title="Sector concentration" sub="effective number of companies (1/HHI within sector)">
-        {!concBars ? <Loading /> : <Chart option={concBars} height={300} onClick={p => set({ sector: s.sector === p.name ? null : p.name })} />}
+        {!concBars ? <Loading /> : <Chart option={concBars} height={360} onClick={p => set({ sector: s.sector === p.name ? null : p.name })} />}
       </Card>
       <Card className="c4" title="Sector summary" sub={`as of ${ov.data?.end ?? ''}`}>
-        <DataTable rows={table} search={false} csvName="sector_summary" initialSort={['weight', 'desc']} maxHeight={300} onRow={(r: any) => set({ sector: s.sector === r.sector ? null : r.sector })} selected={(r: any) => r.sector === s.sector}
+        <DataTable rows={table} search={false} csvName="sector_summary" initialSort={['weight', 'desc']} maxHeight={330} onRow={(r: any) => set({ sector: s.sector === r.sector ? null : r.sector })} selected={(r: any) => r.sector === s.sector}
           cols={[
             { key: 'sector', label: 'Sector', render: (r: any) => <span><span className="legend-dot" style={{ background: sectorColor(r.sector, theme) }} />{r.sector}</span> },
             { key: 'weight', label: 'Weight', num: true, render: (r: any) => fmt.pct(r.weight) },
             { key: 'change', label: 'Δ', num: true, render: (r: any) => <span className={cls(r.change)}>{fmt.pp(r.change)}</span> },
-            { key: 'ret', label: 'TR', num: true, render: (r: any) => <span className={cls(r.ret)}>{fmt.ret(r.ret, 1)}</span> },
+            { key: 'ret', label: 'TR', num: true, csv: (r: any) => (r.ret == null ? null : +(r.ret * 100).toFixed(4)), csvLabel: 'tr_pct', render: (r: any) => <span className={cls(r.ret)}>{fmt.ret(r.ret, 1)}</span> },
             { key: 'n', label: 'N', num: true },
-            { key: 'top', label: 'Largest (share of sector)' },
+            { key: 'top', label: 'Largest' },
           ]} />
       </Card>
 
@@ -75,7 +84,7 @@ export function Sectors() {
         <Card className="c7" title="Companies" sub="area = weight · colour = period return · click to open">
           {!tm ? <Loading /> : <Chart option={tm} height={420} onClick={p => p.data?.sid != null && openStock(p.data.sid)} />}
         </Card>
-        <Card className="c5" title="Weight evolution in sector" sub="top 10 at period end">
+        <Card className="c5" title="Weight evolution in sector" sub="top 8 at period end">
           {!secTop ? <Loading /> : <Chart option={secTop} height={420} onClick={p => p.seriesId && /^\d+$/.test(p.seriesId) && openStock(Number(p.seriesId))} />}
         </Card>
         <Card className="c12" title="Sector constituents">
@@ -86,8 +95,8 @@ export function Sectors() {
                 { key: 'name', label: 'Name' },
                 { key: 'weight', label: 'IVV weight', num: true, render: (r: any) => <WeightBar w={r.weight} max={maxW} /> },
                 { key: 'share', label: 'Share of sector', num: true, value: (r: any) => (r.weight / det.data.weight) * 100, render: (r: any) => fmt.pct((r.weight / det.data.weight) * 100) },
-                { key: 'ret', label: 'Period TR', num: true, render: (r: any) => <span className={cls(r.ret)}>{fmt.ret(r.ret)}</span> },
-                { key: 'market_value', label: 'Mkt value', num: true, render: (r: any) => fmt.big(r.market_value) },
+                { key: 'ret', label: 'Period TR', num: true, csv: (r: any) => (r.ret == null ? null : +(r.ret * 100).toFixed(4)), csvLabel: 'tr_pct', render: (r: any) => <span className={cls(r.ret)}>{fmt.ret(r.ret)}</span> },
+                { key: 'market_value', label: 'IVV position $', num: true, render: (r: any) => fmt.big(r.market_value) },
               ]} />
           )}
         </Card>

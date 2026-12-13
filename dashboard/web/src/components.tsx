@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
-import { useApp, themeInk, downloadCsv } from './lib.tsx';
+import { useApp, themeInk, downloadCsv, SNAPSHOT } from './lib.tsx';
 
 // ---------------- Icons (inline, 16px) ----------------
 const P: Record<string, string> = {
@@ -102,7 +102,7 @@ function withTheme(opt: any, theme: 'dark' | 'light') {
 }
 
 // ---------------- Data table ----------------
-export interface Col<T> { key: string; label: string; num?: boolean; render?: (r: T) => React.ReactNode; value?: (r: T) => any; width?: number }
+export interface Col<T> { key: string; label: string; num?: boolean; render?: (r: T) => React.ReactNode; value?: (r: T) => any; width?: number; csv?: (r: T) => any; csvLabel?: string }
 export function DataTable<T extends Record<string, any>>({ rows, cols, onRow, selected, maxHeight = 420, search = true, csvName, initialSort, pageSize = 200, extra }: {
   rows: T[]; cols: Col<T>[]; onRow?: (r: T) => void; selected?: (r: T) => boolean; maxHeight?: number | string; search?: boolean; csvName?: string; initialSort?: [string, 'asc' | 'desc']; pageSize?: number; extra?: React.ReactNode;
 }) {
@@ -138,7 +138,7 @@ export function DataTable<T extends Record<string, any>>({ rows, cols, onRow, se
           <span className="dim">{shown.length.toLocaleString()} rows</span>
           {extra}
           <span style={{ flex: 1 }} />
-          {csvName && <button className="btn" onClick={() => downloadCsv(csvName, shown.map(r => Object.fromEntries(cols.map(c => [c.key, val(c, r)]))))}><Icon n="download" s={14} />CSV</button>}
+          {csvName && <button className="btn" onClick={() => downloadCsv(csvName, shown.map(r => Object.fromEntries(cols.map(c => [c.csvLabel ?? c.key, c.csv ? c.csv(r) : val(c, r)]))))}><Icon n="download" s={14} />{SNAPSHOT ? 'Copy CSV' : 'CSV'}</button>}
         </div>
       )}
       <div className="tbl-wrap" style={{ maxHeight }}>

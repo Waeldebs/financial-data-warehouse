@@ -13,6 +13,12 @@ npm run dev                                     # API on :8787 + Vite dev server
 
 In Claude cloud sessions the proxy injects the key; run with `NODE_USE_ENV_PROXY=1` so Node's fetch uses it.
 
+## Claude artifact (static snapshot)
+`npm run snapshot` exports a compact copy of the warehouse (`dist-snapshot/data`: ~7 MB loaded at start,
+~10 MB of OHLC/volume fetched when the Stock Explorer first needs it) and builds a server-less version
+(`vite build --mode snapshot`). The same `server/src/api.ts` + `core.ts` run in the browser: Vite swaps
+`express` and `rest.ts` for in-browser shims (`web/src/snapshot/`). No key or network access is embedded.
+
 ## Architecture
 - `server/src/rest.ts`: **read-only** PostgREST client (only GET/HEAD; no SQL, no writes, no schema changes).
 - `server/src/warehouse.ts`: builds an in-memory analytical store (holdings per session, adjusted closes per listing)

@@ -16,6 +16,8 @@ export function treemap(rows: Holding[], theme: Theme, opts: { colorBy: 'return'
     if (!bySector.has(s)) bySector.set(s, []);
     bySector.get(s)!.push(r);
   }
+  const total = [...bySector.values()].flat().reduce((a, b) => a + (b.weight ?? 0), 0);
+  const small = (w: number | null) => (w ?? 0) / total < 0.0035; // ~ under 40x30 px at the default size
   const data = [...bySector].map(([s, list]) => ({
     name: s, id: `sector:${s}`,
     value: list.reduce((a, b) => a + (b.weight ?? 0), 0),
@@ -23,7 +25,7 @@ export function treemap(rows: Holding[], theme: Theme, opts: { colorBy: 'return'
     children: list.map(r => ({
       name: r.ticker, id: `sec:${r.security_id}`, value: r.weight, sid: r.security_id, full: r.name, ret: r.ret, sector: s,
       itemStyle: { color: opts.colorBy === 'return' ? retColor(r.ret, lim, theme) : sectorColor(s, theme), borderColor: t.surface },
-      label: { color: opts.colorBy === 'return' && theme === 'light' && Math.abs((r.ret ?? 0) / lim) < 0.45 ? t.ink : '#fff' },
+      label: { show: !small(r.weight), color: opts.colorBy === 'return' && theme === 'light' && Math.abs((r.ret ?? 0) / lim) < 0.45 ? t.ink : '#fff' },
     })),
   }));
   return {

@@ -1,10 +1,19 @@
 import express, { Request, Response } from 'express';
-import { Warehouse, EQUITY } from './warehouse.ts';
+import { WarehouseCore as Warehouse, EQUITY } from './core.ts';
 import { get, getAll, getPage, count, rpc, Row } from './rest.ts';
 
 const WEIGHT_NOTE = 'IVV proxy weights: iShares Core S&P 500 ETF holdings (units x price / fund total). Not official S&P Dow Jones index weights.';
 const INDEX_NOTE = 'Reconstructed from IVV holdings: previous-session IVV weights x Yahoo adjusted-close total returns, renormalised over covered equities. Not the official S&P 500 index level; excludes fees and cash drag.';
 
+/** Annualised volatility and max drawdown from daily returns. */
+function riskStats(daily: number[]) {
+  if (daily.length < 2) return { volatility: null, maxDrawdown: null };
+  const m = daily.reduce((a, b) => a + b, 0) / daily.length;
+  const sd = Math.sqrt(daily.reduce((a, b) => a + (b - m) ** 2, 0) / (daily.length - 1));
+  let lvl = 1, peak = 1, mdd = 0;
+  for (const r of daily) { lvl *= 1 + r; peak = Math.max(peak, lvl); mdd = Math.min(mdd, lvl / peak - 1); }
+  return { volatility: Math.round(sd * Math.sqrt(252) * 1e6) / 1e6, maxDrawdown: Math.round(mdd * 1e6) / 1e6 };
+}
 const r6 = (x: number) => (Number.isFinite(x) ? Math.round(x * 1e6) / 1e6 : null);
 const qs = (req: Request, k: string) => (typeof req.query[k] === 'string' ? (req.query[k] as string) : undefined);
 
@@ -19,15 +28,14 @@ export function api(w: Warehouse) {
   r.use(ready);
 
   const range = (req: Request) => {
-    const t1 = w.snap(qs(req, 'end'));
-    const t0 = Math.min(w.snap(qs(req, 'start') ?? w.dates[0]), t1);
-    return [t0, t1] as const;
+    const a = w.snap(qs(req, 'start') ?? w.dates[0]), b = w.snap(qs(req, 'end'));
+    return [Math.min(a, b), Math.max(a, b)] as const; // an inverted range is swapped, never collapsed
   };
 
   const holdingRow = (t: number, k: number) => {
     const h = w.days[t], sid = h.sid[k], a = w.attr(h.aid[k]), s = w.securities.get(sid)!;
     return {
-      security_id: sid, ticker: w.ticker(sid, h.aid[k]), name: a?.name ?? null, sector: a?.sector ?? null,
+      security_id: sid, ticker: w.ticker(sid, h.aid[k]), name: a?.name ?? null, sector: w.sectorOf(sid, h.aid[k]),
       asset_class: s.asset_class, isin: s.isin, units: h.units[k], price: h.price[k], market_value: h.mv[k],
       weight: r6(h.wd[k]), weight_published: h.wp[k], country: a?.country ?? null, exchange: a?.exchange ?? null,
     };
@@ -65,13 +73,33 @@ export function api(w: Warehouse) {
     for (let t = t0 + 1; t <= t1; t++) if (!isNaN(w.indexRet[t])) { lvl *= 1 + w.indexRet[t]; cov = Math.min(cov, w.indexCov[t]); }
     const h = w.days[t1];
     const nonEq = h.sid.map((_, k) => k).filter(k => w.securities.get(h.sid[k])?.asset_class !== EQUITY).map(k => holdingRow(t1, k));
-    res.json({
-      start: w.dates[t0], end: w.dates[t1],
-      kpi: {
-        constituents: c.n[t1], top5: r6(c.top5[t1]), top10: r6(c.top10[t1]), hhi: r6(c.hhi[t1]), effectiveN: r6(1 / c.hhi[t1]),
+    // Daily series of the (sector or whole) reconstructed index for risk statistics.
+    const sector = qs(req, 'sector');
+    const rets = sector ? w.sectorRet.get(sector) : w.indexRet;
+    const daily: number[] = [];
+    if (rets) for (let t = t0 + 1; t <= t1; t++) if (!isNaN(rets[t])) daily.push(rets[t]);
+    const risk = riskStats(daily);
+    let kpi: any;
+    if (sector) {
+      // KPIs restricted to the sector: weights expressed as share of the sector.
+      const conc = (t: number) => {
+        const ws: number[] = []; const hh = w.days[t];
+        for (let k = 0; k < hh.sid.length; k++) if (w.securities.get(hh.sid[k])?.asset_class === EQUITY && w.sectorOf(hh.sid[k], hh.aid[k]) === sector) ws.push(hh.wd[k]);
+        ws.sort((a, b) => b - a);
+        const tot = ws.reduce((a, b) => a + b, 0);
+        return { n: ws.length, tot, top5: tot ? (100 * ws.slice(0, 5).reduce((a, b) => a + b, 0)) / tot : NaN, top10: tot ? (100 * ws.slice(0, 10).reduce((a, b) => a + b, 0)) / tot : NaN, hhi: tot ? ws.reduce((a, b) => a + (b / tot) ** 2, 0) : NaN };
+      };
+      const e = conc(t1), b = conc(t0);
+      kpi = { scope: 'sector', sector, constituents: e.n, constituentsStart: b.n, top5: r6(e.top5), top10: r6(e.top10), top10Start: r6(b.top10), hhi: r6(e.hhi), effectiveN: r6(1 / e.hhi), sectorWeight: r6(e.tot), sectorWeightStart: r6(b.tot), periodReturn: r6(daily.reduce((a, x) => a * (1 + x), 1) - 1), minCoverage: r6(cov), ...risk };
+    } else {
+      kpi = {
+        scope: 'index', constituents: c.n[t1], top5: r6(c.top5[t1]), top10: r6(c.top10[t1]), hhi: r6(c.hhi[t1]), effectiveN: r6(1 / c.hhi[t1]),
         equityWeight: r6(c.eqWeight[t1]), periodReturn: r6(lvl - 1), minCoverage: r6(cov),
-        constituentsStart: c.n[t0], top10Start: r6(c.top10[t0]),
-      },
+        constituentsStart: c.n[t0], top10Start: r6(c.top10[t0]), ...risk,
+      };
+    }
+    res.json({
+      start: w.dates[t0], end: w.dates[t1], kpi,
       sectors: w.sectors.map(s => ({ sector: s, weight: r6(w.sectorWeights.get(s)![t1]), weightStart: r6(w.sectorWeights.get(s)![t0]) })).filter(s => (s.weight ?? 0) > 0 || (s.weightStart ?? 0) > 0),
       constituents: rows, nonEquity: nonEq, notes: { weights: WEIGHT_NOTE },
     });
@@ -115,7 +143,7 @@ export function api(w: Warehouse) {
     let l = 1; if (arr) for (let t = t0 + 1; t <= t1; t++) if (!isNaN(arr[t])) l *= 1 + arr[t];
     // constituent count history
     const counts: number[] = [];
-    for (let t = t0; t <= t1; t++) { const h = w.days[t]; let n = 0; for (let k = 0; k < h.sid.length; k++) if (w.attr(h.aid[k])?.sector === sector && w.securities.get(h.sid[k])?.asset_class === EQUITY) n++; counts.push(n); }
+    for (let t = t0; t <= t1; t++) { const h = w.days[t]; let n = 0; for (let k = 0; k < h.sid.length; k++) if (w.sectorOf(h.sid[k], h.aid[k]) === sector && w.securities.get(h.sid[k])?.asset_class === EQUITY) n++; counts.push(n); }
     rows.sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0));
     const sw = w.sectorWeights.get(sector)?.[t1] ?? 0;
     let hhi = 0; for (const x of rows) hhi += ((x.weight ?? 0) / sw) ** 2;
@@ -128,7 +156,7 @@ export function api(w: Warehouse) {
     const n = Math.min(Number(qs(req, 'n') ?? 10), 50);
     const sector = qs(req, 'sector');
     const h = w.days[t1];
-    const ks = h.sid.map((_, k) => k).filter(k => w.securities.get(h.sid[k])?.asset_class === EQUITY && (!sector || w.attr(h.aid[k])?.sector === sector));
+    const ks = h.sid.map((_, k) => k).filter(k => w.securities.get(h.sid[k])?.asset_class === EQUITY && (!sector || w.sectorOf(h.sid[k], h.aid[k]) === sector));
     ks.sort((a, b) => h.wd[b] - h.wd[a]);
     const top = ks.slice(0, n).map(k => h.sid[k]);
     const step = Math.max(1, Math.ceil((t1 - t0 + 1) / 600));
@@ -155,20 +183,18 @@ export function api(w: Warehouse) {
       for (let k = 0; k < h.sid.length; k++) {
         if (w.securities.get(h.sid[k])?.asset_class !== EQUITY) continue;
         const row = holdingRow(t, k);
-        const cur = map.get(row.security_id) ?? { security_id: row.security_id, ticker: row.ticker, name: row.name, sector: row.sector, weight_a: null, weight_b: null };
-        cur[`weight_${side}`] = row.weight; if (side === 'b') { cur.ticker = row.ticker; cur.name = row.name; cur.sector = row.sector; }
-        map.set(row.security_id, cur);
+        const key = w.canon(row.security_id); // identifier changes count as the same company
+        const cur = map.get(key) ?? { security_id: row.security_id, ticker: row.ticker, name: row.name, sector: row.sector, weight_a: null, weight_b: null, sid_a: null, sid_b: null };
+        cur[`sid_${side}`] = row.security_id;
+        cur[`weight_${side}`] = (cur[`weight_${side}`] ?? 0) + (row.weight ?? 0);
+        if (side === 'b') { cur.security_id = row.security_id; cur.ticker = row.ticker; cur.name = row.name; cur.sector = row.sector; }
+        map.set(key, cur);
       }
     }
     const ca = w.calSnap(w.dates[ta]), cb = w.calSnap(w.dates[tb]);
-    // Same company under a new identifier (ISIN change) appears as entered + left: flag both sides.
-    const norm = (n: string | null) => (n ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const vals = [...map.values()];
-    const addedNames = new Set(vals.filter(x => x.weight_a == null).map(x => norm(x.name)));
-    const removedNames = new Set(vals.filter(x => x.weight_b == null).map(x => norm(x.name)));
-    const rows = vals.map(x => ({ ...x, idChange: (x.weight_a == null && removedNames.has(norm(x.name))) || (x.weight_b == null && addedNames.has(norm(x.name))) })).map(x => ({ ...x, change: r6((x.weight_b ?? 0) - (x.weight_a ?? 0)), status: x.weight_a == null ? 'added' : x.weight_b == null ? 'removed' : 'held', ret: x.weight_a != null && x.weight_b != null ? r6(w.secReturn(x.security_id, ca, cb) ?? NaN) : null }));
+    const rows = [...map.values()].map(({ sid_a, sid_b, ...x }) => ({ ...x, idChange: sid_a != null && sid_b != null && sid_a !== sid_b })).map(x => ({ ...x, instrument: w.instrumentLines.has(x.security_id), change: r6((x.weight_b ?? 0) - (x.weight_a ?? 0)), status: x.weight_a == null ? 'added' : x.weight_b == null ? 'removed' : 'held', ret: x.weight_a != null && x.weight_b != null ? r6(w.secReturn(x.security_id, ca, cb) ?? NaN) : null }));
     const sectors = w.sectors.map(s => ({ sector: s, weight_a: r6(w.sectorWeights.get(s)![ta]), weight_b: r6(w.sectorWeights.get(s)![tb]) }));
-    res.json({ a: w.dates[ta], b: w.dates[tb], rows, sectors, summary: { added: rows.filter(r => r.status === 'added' && !r.idChange).length, removed: rows.filter(r => r.status === 'removed' && !r.idChange).length, idChanges: rows.filter(r => r.idChange).length, held: rows.filter(r => r.status === 'held').length } });
+    res.json({ a: w.dates[ta], b: w.dates[tb], rows, sectors, summary: { added: rows.filter(r => r.status === 'added' && !r.instrument).length, removed: rows.filter(r => r.status === 'removed' && !r.instrument).length, idChanges: rows.filter(r => r.idChange).length, held: rows.filter(r => r.status === 'held').length } });
   });
 
   /** Entries and exits between consecutive sessions. Identifier changes (same name on both sides) are flagged. */
@@ -176,11 +202,9 @@ export function api(w: Warehouse) {
     const [t0, t1] = range(req);
     const d0 = w.dates[t0], d1 = w.dates[t1];
     const info = (sid: number, t: string) => ({ security_id: sid, ticker: w.ticker(sid), name: w.latestAttr.get(sid)?.name ?? null, sector: w.latestAttr.get(sid)?.sector ?? null, weight: r6(w.weightPanel.get(sid)![w.dateIdx.get(t)!]) });
-    const events = w.changes.filter(c => c.date > d0 && c.date <= d1).map(c => {
+    const events = w.changes.filter(c => c.date > d0 && c.date <= d1 && (c.added.length || c.removed.length || c.idChanges.length)).map(c => {
       const added = c.added.map(s => info(s, c.date)), removed = c.removed.map(s => info(s, c.prev));
-      const norm = (n: string | null) => (n ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const remNames = new Set(removed.map(x => norm(x.name)));
-      const idChange = added.filter(a => remNames.has(norm(a.name))).map(a => a.name);
+      const idChange = c.idChanges.map(x => `${w.ticker(x.to)} (${w.latestAttr.get(x.to)?.name ?? ''})`);
       return { date: c.date, prev: c.prev, added, removed, identifierChanges: idChange };
     });
     res.json({ start: d0, end: d1, events });
@@ -213,7 +237,7 @@ export function api(w: Warehouse) {
     const wp = w.weightPanel.get(sid);
     const weights: { date: string; weight: number | null; price_ivv: number | null; units: number | null; weight_published: number | null }[] = [];
     if (wp) for (let t = 0; t < w.dates.length; t++) if (!isNaN(wp[t])) {
-      const h = w.days[t], k = h.sid.indexOf(sid);
+      const h = w.days[t]; let k = h.sid.indexOf(sid); if (k < 0) k = h.sid.findIndex(x => w.group(sid).includes(x));
       weights.push({ date: w.dates[t], weight: r6(wp[t]), price_ivv: h.price[k], units: h.units[k], weight_published: h.wp[k] });
     }
     let prices: any = null, actions: Row[] = [];
@@ -249,7 +273,16 @@ export function api(w: Warehouse) {
       const weights = dates.map(d => { const t = w.dateIdx.get(d); return t != null && wp ? r6(wp[t]) : null; });
       return { security_id: sid, ticker: w.ticker(sid), name: w.latestAttr.get(sid)?.name ?? null, available: !!a, data, weights };
     });
-    res.json({ dates, series });
+    // IVV-proxy index on the same calendar (carried forward over non-IVV days), rebased like the stocks.
+    let lvl = 1, base = NaN; const idx: (number | null)[] = [];
+    const t0 = w.snap(dates[0]);
+    for (const d of dates) {
+      const t = w.dateIdx.get(d);
+      if (t != null && t > t0 && !isNaN(w.indexRet[t])) lvl *= 1 + w.indexRet[t];
+      if (isNaN(base)) base = lvl;
+      idx.push(r6((100 * lvl) / base));
+    }
+    res.json({ dates, series, index: { ticker: 'IVV proxy (S&P 500 TR, reconstructed)', data: idx } });
   });
 
   // ---------- Data quality ----------
@@ -259,7 +292,7 @@ export function api(w: Warehouse) {
     const statusCounts: Record<string, number> = {};
     for (const l of w.ledger) { const k = l.status === 'loaded' && !l.is_session ? 'stale_snapshot' : l.status; statusCounts[k] = (statusCounts[k] ?? 0) + 1; }
     const priceStatus: Record<string, number> = {};
-    for (const p of w.priceMap.values()) priceStatus[p.status] = (priceStatus[p.status] ?? 0) + 1;
+    for (const p of w.priceMap.values()) { const k = p.status === 'mismatch' && p.reason === 'stub_only' ? 'delisted_stub' : p.status; priceStatus[k] = (priceStatus[k] ?? 0) + 1; }
     const unmapped = [...w.priceMap.values()].filter(p => p.status !== 'verified').map(p => ({ ...p, ticker: w.ticker(p.security_id), name: w.latestAttr.get(p.security_id)?.name ?? null, first_held: w.firstHeld.get(p.security_id) ?? null, last_held: w.lastHeld.get(p.security_id) ?? null }));
     const discrepancies = [...w.priceMap.values()].filter(p => p.status === 'verified' && (p.discrepancy_days ?? 0) > 0).map(p => ({ security_id: p.security_id, ticker: w.ticker(p.security_id), name: w.latestAttr.get(p.security_id)?.name ?? null, symbol: p.series_id != null ? w.series.get(p.series_id)?.symbol : null, overlap_days: p.overlap_days, discrepancy_days: p.discrepancy_days, match_pct: p.match_pct, median_diff_pct: p.median_diff_pct, missing_days: p.missing_days, match_method: p.match_method })).sort((a, b) => (b.discrepancy_days ?? 0) - (a.discrepancy_days ?? 0));
     const equityIds = [...w.securities.values()].filter(s => s.asset_class === EQUITY).map(s => s.security_id);

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "concurrently -k -n api,web \"tsx watch server/src/index.ts\" \"vite\"",
     "build": "vite build && tsc -p server --noEmit",
+    "snapshot": "tsx server/scripts/export-snapshot.ts dist-snapshot/data && vite build --mode snapshot",
     "start": "NODE_ENV=production tsx server/src/index.ts",
     "typecheck": "tsc -p server --noEmit && tsc -p web --noEmit",
     "smoke": "tsx server/test/smoke.ts"

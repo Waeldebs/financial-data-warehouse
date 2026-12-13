@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useApi, useApp, fmt } from '../lib.tsx';
+import { useApi, useApp, fmt, apiGet, saveCsv, SNAPSHOT } from '../lib.tsx';
 import { Card, Loading, ErrorBox, Icon } from '../components.tsx';
 
 interface Filter { col: string; op: string; val: string }
@@ -30,7 +30,7 @@ export function Raw() {
     const u = params(); u.set('offset', String(offset)); u.set('limit', String(limit));
     setLoading(true); setErr(null);
     let live = true;
-    fetch(`/api/raw/${table}?${u}`).then(async r => { const j = await r.json(); if (!r.ok) throw new Error(j.error); return j; })
+    apiGet(`/api/raw/${table}?${u}`)
       .then(j => { if (!live) return; setData(j); if (j.rows.length) setCols(Object.keys(j.rows[0])); }, e => live && setErr(String(e.message)))
       .finally(() => live && setLoading(false));
     return () => { live = false; };
@@ -52,8 +52,9 @@ export function Raw() {
           <button className="btn" onClick={addFilter}>Add filter</button>
           {filters.map((f, i) => <span key={i} className="chip">{f.col} {OPS.find(o => o[0] === f.op)?.[1]} {f.val}<button onClick={() => { setFilters(filters.filter((_, j) => j !== i)); setOffset(0); }}>×</button></span>)}
           <span style={{ flex: 1 }} />
-          <a className="btn" href={csvUrl()} title="Exports up to 100,000 rows with the current filters and sort"><Icon n="download" s={14} />CSV (filtered)</a>
+          <button className="btn" title="Exports up to 100,000 rows with the current filters and sort" onClick={() => apiGet<string>(csvUrl(), true).then(t => saveCsv(table, t))}><Icon n="download" s={14} />{SNAPSHOT ? 'Copy CSV (filtered)' : 'CSV (filtered)'}</button>
         </div>
+        {SNAPSHOT && <div className="dim" style={{ marginBottom: 8 }}>Snapshot: holdings tables show the latest session unless you filter on as_of_date or security_id; price tables show one listing unless you filter on security_id or series_id.</div>}
         {err && <ErrorBox error={err} />}
         <div className="tbl-wrap" style={{ maxHeight: 'calc(100vh - 260px)', opacity: loading ? 0.6 : 1 }}>
           {!data && loading ? <Loading /> : data && (
