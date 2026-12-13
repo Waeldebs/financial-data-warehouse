@@ -197,19 +197,25 @@ python scripts/sp500_futures.py            # load / refresh (idempotent; run dai
 python scripts/sp500_futures.py --check    # validation stats
 ```
 
-- **Inputs (Yahoo)**: `ES=F` front-month future, `^GSPC` index, `IVV` distributions
-  (trailing 12-month dividend yield `q`) in `daily_prices`/`corporate_actions`; `^IRX`
-  13-week T-bill yield (rate `r`, can be negative) in `daily_rates`. ES contract calendar in
-  `futures_contracts` (final settlement = third Friday, or the day before on a holiday).
-- **Method**: `price_1m = F_front * exp((r - q) * (30 - tau) / 365)`, tau = calendar days to
-  the front contract's final settlement: the traded price moved along the carry curve to
-  30 days. `ES=F` keeps the expiring contract through final settlement; that day's bar is
-  unreliable, so on those 31 days `price_1m` is the fair value `S * exp((r - q) * 30/365)`
-  (`method = 'fair_value_expiry_day'`).
-- **Validation (2019-2026)**: `price_1m` vs fair value: median +3.5 bp, median |gap| 5 bp,
-  p95 20 bp. ES-implied carry runs ~0.5%/yr above T-bill minus dividends (futures financing
-  is above T-bills). Against true interpolation between `ES=F` and `ESZ26` (Jun-Sep 2026,
-  62 days): median gap 3 bp, max 16 bp.
-- **Limits**: Yahoo's futures close is not synchronous with the 16:00 ET index close, which
-  adds noise to `implied_carry` (large in March 2020). Yahoo drops expired contracts, so
-  listed contracts (`ESZ26.CME`, ...) are stored from now on for real interpolation later.
+- **Inputs (Yahoo)**: `ES=F` front-month future, `^GSPC` index, `IVV` distributions in
+  `daily_prices`/`corporate_actions`; `^IRX` 13-week T-bill yield (can be negative) in
+  `daily_rates`. ES calendar in `futures_contracts`: final settlement = third Friday, or the
+  preceding business day when that is an exchange holiday (Good Friday, Juneteenth observed;
+  computed by rule, e.g. ESM26 -> 2026-06-18, ESM27 -> 2027-06-17).
+- **Method**: `price_1m = F_front * exp(market_carry * (30 - tau) / 365)`, tau = calendar days
+  to the front contract's final settlement: the traded price moved along the carry curve to
+  30 days. `market_carry` = mean ES-implied carry `ln(F/S)*365/tau` over the last 60 sessions
+  (rows with tau >= 30, each clipped to model carry +/- 3%); past data only, no look-ahead.
+  `ES=F` keeps the expiring contract through final settlement and that day's bar is
+  unreliable, so on those 31 days `price_1m = S * exp(market_carry * 30/365)`.
+- **Model columns**: `rate` r (from ^IRX), `dividend_yield` q (last 4 quarterly IVV
+  distributions / price), `carry` = r - q, `fair_value_1m = S * exp((r - q) * 30/365)`.
+  The T-bill model is ~0.5%/yr below the carry priced in ES (futures financing is above
+  T-bills), so `fair_value_1m` reads a few bp low; that is why `price_1m` uses `market_carry`.
+- **Validation (2019-2026)**: against true interpolation between `ES=F` and `ESZ26`
+  (Jun-Sep 2026, 62 days, the only period Yahoo still serves a second contract): median
+  gap 0.8 bp, max 8.5 bp. Against `fair_value_1m`: median +3 bp, p95 |gap| 18 bp.
+- **Limits**: Yahoo's futures daily close is not synchronous with the 16:00 ET index close,
+  so `implied_carry` on a single day is noisy (large in March 2020); `market_carry`
+  averages it out. Yahoo drops expired contracts, so listed contracts (`ESZ26.CME`, ...)
+  are stored from now on for real interpolation later.
