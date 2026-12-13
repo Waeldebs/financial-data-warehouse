@@ -21,7 +21,12 @@ SEC EDGAR ───────> scripts/sec_edgar.py ────────�
 | `supabase/tests/` | read-only SQL validation queries |
 | `dashboard/` | S&P 500 Intelligence Dashboard ([README](dashboard/README.md)) |
 | `tests/` | unit tests and `run.sh` for every check ([README](tests/README.md)) |
-| `docs/` | methods and decisions ([METHODS](docs/METHODS.md)), [Claude app](docs/CLAUDE_APP.md), [SEC EDGAR](docs/SEC_EDGAR.md), [audit follow-up](docs/AUDIT_FOLLOWUP.md), [news plan](docs/plans/news-ingestion-plan.md), audit and review [reports](docs/reports/) |
+| `docs/` | **[warehouse status](docs/WAREHOUSE_STATUS.md)** (completion, coverage, audits, gaps), methods and decisions ([METHODS](docs/METHODS.md)), [Claude app](docs/CLAUDE_APP.md), [SEC EDGAR](docs/SEC_EDGAR.md), [audit follow-up](docs/AUDIT_FOLLOWUP.md), [news plan](docs/plans/news-ingestion-plan.md), audit and review [reports](docs/reports/) |
+
+## Status
+
+Completion, coverage, row counts, audits and known gaps per dataset: **[docs/WAREHOUSE_STATUS.md](docs/WAREHOUSE_STATUS.md)**.
+Refresh its numbers with `python scripts/warehouse_status.py` (read-only).
 
 ## Data sources
 
