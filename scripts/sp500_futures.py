@@ -31,8 +31,33 @@ from ishares_load import call, session
 from yahoo_prices import SOURCE, fetch, get_all
 
 MONTH_CODES = {3: "H", 6: "M", 9: "U", 12: "Z"}
-# Exchange holidays falling on a quarterly third Friday: final settlement moves one day earlier.
-HOLIDAY_FRIDAYS = {dt.date(2026, 6, 19), dt.date(2037, 6, 19)}
+
+
+def easter(y: int) -> dt.date:
+    """Gregorian Easter Sunday (anonymous Gregorian algorithm)."""
+    a, b, c = y % 19, y // 100, y % 100
+    d, e = b // 4, b % 4
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l_ = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l_) // 451
+    month = (h + l_ - 7 * m + 114) // 31
+    return dt.date(y, month, (h + l_ - 7 * m + 114) % 31 + 1)
+
+
+def exchange_holiday(d: dt.date) -> bool:
+    """NYSE/CME holidays that can fall on a quarterly third Friday (day 15-21 of Mar/Jun/Sep/Dec):
+    Good Friday, and Juneteenth (from 2022; Saturday -> observed Friday, Sunday -> Monday)."""
+    if d == easter(d.year) - dt.timedelta(2):
+        return True
+    if d.year >= 2022:
+        j = dt.date(d.year, 6, 19)
+        observed = j - dt.timedelta(1) if j.weekday() == 5 else j + dt.timedelta(1) if j.weekday() == 6 else j
+        if d == observed:
+            return True
+    return False
+
 SPOT_SYMBOLS = ["ES=F", "^GSPC", "IVV"]
 RATE_SYMBOLS = ["^IRX"]
 
@@ -40,7 +65,9 @@ RATE_SYMBOLS = ["^IRX"]
 def final_settlement(year: int, month: int) -> dt.date:
     d = dt.date(year, month, 15)
     d += dt.timedelta((4 - d.weekday()) % 7)  # third Friday
-    return d - dt.timedelta(1) if d in HOLIDAY_FRIDAYS else d
+    while exchange_holiday(d):  # settlement moves to the preceding business day
+        d -= dt.timedelta(1)
+    return d
 
 
 def es_contracts(first_year: int, last_year: int) -> list[dict]:
