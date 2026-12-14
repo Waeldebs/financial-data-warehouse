@@ -90,6 +90,8 @@ export class WarehouseCore {
 
   /** SEC filings per security (view sec_filings_by_security), insert-only. */
   filings: Filing[] = [];
+  /** Load outcome of the SEC filings read (null = not attempted, e.g. offline tests). */
+  filingsStatus: { companies: number; failed: number[]; error: string | null } | null = null;
   /** canonical company id -> filings (deduplicated by accession), newest first */
   filingsByCo = new Map<number, Filing[]>();
   /** session date -> filings that can affect that session */

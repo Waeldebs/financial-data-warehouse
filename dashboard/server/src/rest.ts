@@ -21,6 +21,9 @@ async function request(path: string, init: { method?: 'GET' | 'HEAD'; headers?: 
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { method, headers: headers(init.headers) });
     if ((res.status >= 500 || res.status === 429) && attempt < 4) {
+      // A statement timeout (57014) is deterministic for the same query: fail fast instead of retrying 4 x 8 s.
+      const body = await res.text();
+      if (body.includes('57014')) throw new Error(`PostgREST ${res.status} ${path}: ${body.slice(0, 300)}`);
       await new Promise(r => setTimeout(r, 500 * 2 ** attempt));
       return request(path, init, attempt + 1);
     }
