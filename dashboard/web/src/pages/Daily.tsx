@@ -57,7 +57,7 @@ export function Daily() {
         <Card className="c4" title="Contribution to index move" sub="previous weight × day return, basis points"><Chart option={contribBars} height={300} onClick={p => openStock(p.data.id)} /></Card>
 
         <Card className="c12" title="News & filings this session" sub={`SEC filings that reached the market for ${data.date} (after the previous 16:00 ET close), biggest movers first`}>
-          <EventList rows={data.events ?? []} headlines={data.headlines ?? []} csvName={`events_${data.date}`} maxHeight={320} />
+          <EventList rows={data.events ?? []} headlines={data.headlines ?? []} headlinesError={data.headlinesError} csvName={`events_${data.date}`} maxHeight={320} />
         </Card>
 
         {(data.entered.length > 0 || data.left.length > 0 || data.idChanges.length > 0) && (

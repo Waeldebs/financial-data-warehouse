@@ -28,7 +28,7 @@ export function api(w: Warehouse) {
     next();
   };
 
-  r.get('/status', (_req, res) => res.json({ status: w.status, progress: w.progress, error: w.error, loadedAt: w.loadedAt }));
+  r.get('/status', (_req, res) => res.json({ status: w.status, progress: w.progress, error: w.error, loadedAt: w.loadedAt, filings: w.filingsStatus }));
   r.use(ready);
   // An unknown sector is a client error (400), never a 500 or a silent empty result.
   r.use((req: Request, res: Response, next: () => void) => {
@@ -202,7 +202,9 @@ export function api(w: Warehouse) {
     const ev = w.changes.find(c => c.date === w.dates[t]);
     const name = (s: number) => ({ security_id: s, ticker: w.ticker(s), name: w.latestAttr.get(s)?.name ?? null });
     const withRet = rows.filter(x => x.ret != null);
+    const hlDay = await headlines(null, w.dates[t], w.dates[t], 500);
     res.json({
+      headlinesError: hlDay.error ?? null,
       date: w.dates[t], prev: w.dates[tp], firstSessionAsked: asked === 0 ? w.dates[0] : null, indexReturn: r6(w.indexRet[t]), coverage: r6(w.indexCov[t]),
       breadth: { up: withRet.filter(x => x.ret! > 0).length, down: withRet.filter(x => x.ret! < 0).length, flat: withRet.filter(x => x.ret === 0).length },
       sectors: w.sectors.filter(s => s !== 'Other' && s !== 'Unknown').map(s => ({ sector: s, ret: r6(w.sectorRet.get(s)![t]), weight: r6(w.sectorWeights.get(s)![t]), weightChange: r6(w.sectorWeights.get(s)![t] - w.sectorWeights.get(s)![tp]) })),
@@ -212,9 +214,14 @@ export function api(w: Warehouse) {
         const byCo = new Map(rows.map(r => [w.canon(r.security_id), r]));
         return (w.filingsBySession.get(w.dates[t]) ?? []).filter(f => byCo.has(w.canon(f.security_id)))
           .map(f => { const r = byCo.get(w.canon(f.security_id))!; return { ...evRow(f), ret: r.ret, contribution: r.contribution, weight: r.weight }; })
-          .sort((a, b) => Math.abs(b.ret ?? 0) * (b.weight ?? 0) - Math.abs(a.ret ?? 0) * (a.weight ?? 0));
+          .sort((a, b) => Math.abs(b.ret ?? 0) - Math.abs(a.ret ?? 0)); // biggest movers first
       })(),
-      headlines: await headlines(null, w.dates[t], w.dates[t], 300),
+      headlines: await (async () => {
+        const byCo = new Map(rows.map(r => [w.canon(r.security_id), r]));
+        const hl = hlDay;
+        return hl.filter(h => byCo.has(h.security_id)).map(h => ({ ...h, ret: byCo.get(h.security_id)!.ret }))
+          .sort((a, b) => Math.abs(b.ret ?? 0) - Math.abs(a.ret ?? 0));
+      })(),
     });
   });
 
@@ -298,13 +305,42 @@ export function api(w: Warehouse) {
       sector: w.latestAttr.get(co)?.sector ?? null, form: f.form, items: f.items, kind: classify(f), title: filingTitle(f), url: filingUrl(f), accession: f.accession_no,
     };
   };
-  const headlines = async (sids: number[] | null, start: string, end: string, limit = 200) => {
-    const parts = [`select=security_id,article_id,published_at,headline,url,publisher,n_symbols,session_date`, `session_date=gte.${start}`, `session_date=lte.${end}`, `order=published_at.desc`, `limit=${limit}`];
-    if (sids) parts.push(`security_id=in.(${sids.join(',')})`);
+  // Headlines: read from the base tables (indexed on published_at / security_id); the view's computed
+  // session_date times out. The session is derived here with the same 16:00 ET cut-off.
+  const etParts = (ts: string) => {
+    const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date(ts));
+    const g = (k: string) => p.find(x => x.type === k)?.value ?? '00';
+    return { date: `${g('year')}-${g('month')}-${g('day')}`, mins: (Number(g('hour')) % 24) * 60 + Number(g('minute')) };
+  };
+  const sessionOf = (ts: string) => {
+    const { date, mins } = etParts(ts);
+    let t = w.snap(date); // last session <= date
+    if (w.dates[t] < date || mins >= 16 * 60) t++; // after the close (or a non-session day): next session
+    return w.dates[t] ?? null;
+  };
+  /** UTC instant of 16:00 New York time on a date. */
+  const closeUtc = (d: string) => { for (const h of [20, 21]) { const ts = `${d}T${h}:00:00Z`; const e = etParts(ts); if (e.date === d && e.mins === 16 * 60) return ts; } return `${d}T21:00:00Z`; };
+  const hlCache = new Map<string, { at: number; rows: any[]; error: string | null }>();
+  const headlines = async (sids: number[] | null, start: string, end: string, limit = 200): Promise<any[] & { error?: string | null }> => {
+    const key = `${sids?.join(',') ?? '*'}|${start}|${end}|${limit}`, hit = hlCache.get(key);
+    if (hit && Date.now() - hit.at < 600_000) return Object.assign(hit.rows.slice(), { error: hit.error });
+    // published window that maps to sessions start..end: (close of the session before start, close of end]
+    const t0 = w.dateIdx.get(start) ?? w.snap(start), from = t0 > 0 ? closeUtc(w.dates[t0 - 1]) : `${start}T00:00:00Z`, to = closeUtc(end);
+    const cols = 'article_id,published_at,headline,url,publisher,n_symbols';
+    const path = sids
+      ? `news_article_securities?select=security_id,news_articles!inner(${cols})&security_id=in.(${sids.join(',')})&news_articles.published_at=gt.${from}&news_articles.published_at=lte.${to}&order=news_articles(published_at).desc&limit=${limit}`
+      : `news_articles?select=${cols},news_article_securities(security_id)&published_at=gt.${from}&published_at=lte.${to}&order=published_at.desc&limit=${limit}`;
+    let rows: any[] = [], error: string | null = null;
     try {
-      const rows = await get<any>(`news_by_security?${parts.join('&')}`);
-      return rows.map(r => ({ ...r, security_id: w.canon(r.security_id), ticker: w.ticker(r.security_id) }));
-    } catch { return []; }
+      const raw = await get<any>(path);
+      rows = sids
+        ? raw.map(r => ({ ...r.news_articles, security_id: w.canon(r.security_id) }))
+        : raw.flatMap(a => (a.news_article_securities ?? []).filter((x: any) => w.securities.has(x.security_id)).slice(0, 3).map((x: any) => ({ ...a, news_article_securities: undefined, security_id: w.canon(x.security_id) })));
+      rows = rows.map(r => ({ ...r, ticker: w.ticker(r.security_id), session_date: sessionOf(r.published_at) }));
+    } catch (e: any) { error = String(e?.message ?? e).slice(0, 200); }
+    hlCache.set(key, { at: Date.now(), rows, error });
+    if (hlCache.size > 500) hlCache.delete(hlCache.keys().next().value!);
+    return Object.assign(rows, { error });
   };
 
   r.get('/events', async (req, res) => {
@@ -329,7 +365,7 @@ export function api(w: Warehouse) {
     res.json({
       start, end, total, truncated: total > limit, rows: rows.slice(0, limit), byKind, kinds: KINDS.map(k => ({ key: k, label: KIND_LABEL[k] })),
       monthly: [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, c]) => ({ month, ...c })),
-      headlines: news, note: EVENTS_NOTE,
+      headlines: news, headlinesError: (news as any).error ?? null, filingsStatus: w.filingsStatus, note: EVENTS_NOTE,
     });
   });
 
@@ -344,10 +380,11 @@ export function api(w: Warehouse) {
     const last = w.filings.reduce((m, f) => (f.filed_date > m ? f.filed_date : m), '');
     let news: any = null;
     try {
-      const [first, latest] = await Promise.all([get<any>('news_by_security?select=published_at&order=published_at.asc&limit=1'), get<any>('news_by_security?select=published_at&order=published_at.desc&limit=1')]);
-      news = { first: first[0]?.published_at ?? null, last: latest[0]?.published_at ?? null, rows: await count('news_by_security').catch(() => null) };
+      const [first, latest] = await Promise.all([get<any>('news_articles?select=published_at&order=published_at.asc&limit=1'), get<any>('news_articles?select=published_at&order=published_at.desc&limit=1')]);
+      news = { first: first[0]?.published_at ?? null, last: latest[0]?.published_at ?? null, rows: await count('news_articles').catch(() => null) };
     } catch { news = null; }
-    res.json({ constituents: cons.size, withFilings: withF.length, missing, filings: w.filings.length, companies: w.filingsByCo.size, lastFiled: last, years, news });
+    const unique = new Set(w.filings.map(f => `${f.cik}|${f.accession_no}`)).size;
+    res.json({ constituents: cons.size, withFilings: withF.length, missing, filings: w.filings.length, uniqueFilings: unique, filingsStatus: w.filingsStatus, failedTickers: (w.filingsStatus?.failed ?? []).map(x => w.ticker(x)), companies: w.filingsByCo.size, lastFiled: last, years, news });
   });
 
   r.get('/composition', (req, res) => {
