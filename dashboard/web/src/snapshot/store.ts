@@ -90,6 +90,8 @@ export function ensureOhlcv(): Promise<void> {
 let evP: Promise<void> | null = null;
 export function ensureEvents(): Promise<void> {
   if (!evP) evP = (async () => {
+    // fetch headlines in parallel (optional file: older snapshots have none)
+    const newsBuf = fetchGz('data/news.json.gz.b64.txt', 'news headlines').catch(() => null);
     const e = JSON.parse(new TextDecoder().decode(await fetchGz('data/events.json.gz.b64.txt', 'SEC filings')));
     const out = new Array(e.n);
     for (let i = 0; i < e.n; i++) out[i] = {
@@ -98,6 +100,16 @@ export function ensureEvents(): Promise<void> {
     };
     snap.w.filings = out;
     snap.w.indexFilings();
+    try {
+      const buf = await newsBuf; if (!buf) throw new Error('no headlines file');
+      const n = JSON.parse(new TextDecoder().decode(buf));
+      const links = new Array(n.n);
+      for (let i = 0; i < n.n; i++) {
+        const ts: string = n.ts[i];
+        links[i] = { security_id: n.sid[i], article_id: n.aid[i], published_at: ts.length === 10 ? `${ts}T00:00:00+00:00` : ts, headline: n.hl[i], url: n.url[i], publisher: n.pub[i] < 0 ? null : n.pubs[n.pub[i]], n_symbols: n.ns[i] };
+      }
+      snap.w.newsLocal = links;
+    } catch { snap.w.newsLocal = null; }
   })();
   return evP;
 }

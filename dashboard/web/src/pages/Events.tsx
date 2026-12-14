@@ -60,7 +60,7 @@ export function EventList({ rows, headlines = [], headlinesError, csvName, showT
           ] as any} />
         </div>
       ) : headlinesError ? <div className="err" style={{ marginTop: 8 }}>Headlines unavailable right now: {headlinesError}</div>
-        : <div className="dim" style={{ marginTop: 8, fontSize: 12 }}>No news headlines for this period. Headlines (FNSPID) cover about 2019 to 2023 and are still being ingested.</div>}
+        : <div className="dim" style={{ marginTop: 8, fontSize: 12 }}>No news headlines for this period. News headlines (FNSPID) cover 2019 to 2023 only.</div>}
     </div>
   );
 }

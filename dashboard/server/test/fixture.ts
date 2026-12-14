@@ -31,6 +31,9 @@ export function fixture() {
     ({ security_id: sid, accession_no: acc, cik: 1000 + sid, form, filed_date: filed, accepted_at: `${filed}T21:05:00+00:00`, report_date: filed, items, primary_doc: 'doc.htm', session_date: session });
   w.filings = [fil(1, '0001-24-000001', '8-K', ['2.02', '9.01'], '2024-01-03', '2024-01-04'), fil(1, '0001-24-000002', '10-Q', null, '2024-01-04', '2024-01-05'),
     fil(2, '0002-24-000001', '8-K', ['5.02'], '2024-01-03', '2024-01-04'), fil(2, '0002-24-000001', '8-K', ['5.02'], '2024-01-03', '2024-01-04')];
+  // headlines newest first: article 3 tagged to both companies; article 1 is date-only (00:00 UTC -> session 2024-01-03)
+  const nl = (sid: number, aid: number, ts: string) => ({ security_id: sid, article_id: aid, published_at: ts, headline: `h${aid}`, url: null, publisher: null, n_symbols: 1 });
+  w.newsLocal = [nl(1, 3, '2024-01-04T15:00:00+00:00'), nl(2, 3, '2024-01-04T15:00:00+00:00'), nl(2, 2, '2024-01-03T22:00:00+00:00'), nl(1, 1, '2024-01-03T00:00:00+00:00')];
   w.derive();
   w.status = 'ready';
   return w;

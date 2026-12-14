@@ -31,6 +31,8 @@ export interface FuturesRow {
 }
 import type { Filing } from './events.ts';
 export const EQUITY = 'Equity';
+export interface NewsLink { security_id: number; article_id: number; published_at: string; headline: string; url: string | null; publisher: string | null; n_symbols: number | null }
+
 export class WarehouseCore {
   loadedAt = '';
   status: 'empty' | 'loading' | 'ready' | 'error' = 'empty';
@@ -92,6 +94,8 @@ export class WarehouseCore {
   filings: Filing[] = [];
   /** Load outcome of the SEC filings read (null = not attempted, e.g. offline tests). */
   filingsStatus: { companies: number; failed: number[]; error: string | null } | null = null;
+  /** Snapshot only: every headline link (newest first), served in memory instead of PostgREST. */
+  newsLocal: NewsLink[] | null = null;
   /** canonical company id -> filings (deduplicated by accession), newest first */
   filingsByCo = new Map<number, Filing[]>();
   /** session date -> filings that can affect that session */
