@@ -170,6 +170,17 @@ export function DataTable<T extends Record<string, any>>({ rows, cols, onRow, se
 function fmtCell(v: any) { if (v == null) return <span className="dim">—</span>; if (typeof v === 'number') return Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString('en-US', { maximumFractionDigits: 6 }); if (typeof v === 'object') return JSON.stringify(v); return String(v); }
 
 export function Loading({ text = 'Loading' }: { text?: string }) { return <div className="loading">{text}</div>; }
+/** Whole-page placeholder: KPI row and card outlines, so the layout appears at once. */
+export function PageSkeleton({ text = 'Loading' }: { text?: string }) {
+  return (
+    <div className="grid" aria-busy="true">
+      <div className="c12 kpis">{Array.from({ length: 6 }, (_, i) => <div key={i} className="kpi sk"><div className="skl w40" /><div className="skl w60 big" /><div className="skl w80" /></div>)}</div>
+      <div className="card c8 sk-card"><div className="loading">{text}</div></div>
+      <div className="card c4 sk-card" />
+      <div className="card c12 sk-card short" />
+    </div>
+  );
+}
 export function ErrorBox({ error }: { error: string }) { return <div className="err">Error: {error}</div>; }
 export function Kpi({ label, value, delta, cls = '' }: { label: string; value: React.ReactNode; delta?: React.ReactNode; cls?: string }) {
   return <div className="kpi"><div className="l">{label}</div><div className={`v ${cls}`}>{value}</div>{delta && <div className="d">{delta}</div>}</div>;

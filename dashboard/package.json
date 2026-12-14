@@ -9,7 +9,10 @@
     "snapshot": "tsx server/scripts/export-snapshot.ts dist-snapshot/data && vite build --mode snapshot",
     "start": "NODE_ENV=production tsx server/src/index.ts",
     "typecheck": "tsc -p server --noEmit && tsc -p web --noEmit",
-    "smoke": "tsx server/test/smoke.ts"
+    "smoke": "tsx server/test/smoke.ts",
+    "test": "tsx --test server/test/*.test.ts",
+    "check:live": "NODE_USE_ENV_PROXY=1 tsx server/test/live-check.ts",
+    "check:export": "NODE_USE_ENV_PROXY=1 tsx server/test/export-idempotent.ts"
   },
   "dependencies": {
     "@types/express": "^5.0.6",

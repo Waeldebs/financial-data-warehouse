@@ -145,3 +145,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .dropdown .menu div:hover, .dropdown .menu div.on { background: var(--accent-wash); }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--surface-3); color: var(--ink); border: 1px solid var(--line-2); padding: 8px 14px; border-radius: 6px; z-index: 100; box-shadow: 0 6px 24px rgba(0,0,0,.3); }
 .snapbadge { display: inline-flex; gap: 6px; align-items: center; font-size: 11px; color: var(--ink-2); border: 1px solid var(--line-2); border-radius: 3px; padding: 1px 7px; }
+
+/* skeleton */
+@keyframes skp { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+.kpi.sk { min-height: 84px; }
+.skl { height: 10px; border-radius: 3px; background: var(--line-2); margin: 6px 0; animation: skp 1.4s ease-in-out infinite; }
+.skl.big { height: 20px; } .skl.w40 { width: 40%; } .skl.w60 { width: 60%; } .skl.w80 { width: 80%; }
+.sk-card { min-height: 320px; display: grid; place-items: center; animation: skp 1.4s ease-in-out infinite; }
+.sk-card.short { min-height: 200px; }
