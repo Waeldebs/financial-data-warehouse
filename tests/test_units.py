@@ -184,6 +184,38 @@ class FuturesCalendar(unittest.TestCase):
         finally:
             self.f.call = orig
 
+    def test_every_paged_read_is_ordered(self):
+        """Range paging without a total order can skip or repeat rows; get_all refuses it.
+        Run the whole loader (dry run) against fakes so every read goes through get_all."""
+        import yahoo_prices
+        f = self.f
+        reads = []
+
+        class Resp:
+            def __init__(self, rows): self._rows = rows
+            def json(self): return self._rows
+
+        def fake_call(s, method, path, params=None, **kw):
+            if method == "GET":
+                reads.append((path, dict(params or {})))
+                return Resp([{"series_id": 1}] if path.endswith("/price_series") else [])
+            return Resp(None)
+
+        bar = {"d": "2024-01-02", "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "a": 1.0, "v": 1}
+        saved = (f.call, yahoo_prices.call, f.fetch, f.session, sys.argv)
+        f.call = yahoo_prices.call = fake_call
+        f.fetch = lambda sym, start, end: ({"currency": "USD", "exchange": "X"}, [bar],
+                                           [{"d": "2024-01-02", "t": "dividend", "v": 0.5}])
+        f.session = lambda: None
+        sys.argv = ["sp500_futures.py", "--check-idempotent", "--end", "2024-06-01"]
+        try:
+            f.main()                                  # raises ValueError on an unordered read
+        finally:
+            f.call, yahoo_prices.call, f.fetch, f.session, sys.argv = saved
+        self.assertGreater(len(reads), 5)
+        for path, params in reads:
+            self.assertIn("order", params, path)
+
     def test_contract_codes(self):
         cs = self.f.es_contracts(2026, 2026)
         self.assertEqual([c["contract_code"] for c in cs], ["ESH26", "ESM26", "ESU26", "ESZ26"])
