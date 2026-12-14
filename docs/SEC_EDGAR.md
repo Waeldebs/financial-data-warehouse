@@ -28,3 +28,18 @@ in the environment (SEC fair-access rule); never commit the address.
   changes, companies that renamed such as CBS -> Paramount).
 - Incremental runs: `fetch` re-reads only the 'recent' block for CIKs with
   `sec_cik_state.full_history_done`; `--full` re-reads the older pages too.
+
+## Audit round 2 (2026-12-14)
+
+- Wrong automatic matches fixed by hand: APC -> Anadarko 773910 (ticker reused by ARKO),
+  BBT -> Truist 92230 (ticker reused by Beacon Financial). Generic words (PETROLEUM,
+  FINANCIAL, ENERGY, BANK, ...) no longer confirm a ticker match.
+- Holding-company reorganisations link both registrants to every security of the company:
+  BlackRock 1364742 + 2012383, Xerox 108772 + 1770450, Bunge 1144519 + 1996862, Exxon.
+- `sec_filings` primary key is (accession_no, cik): co-registrant filings (DISH/EchoStar,
+  Exelon/Constellation) are kept for each CIK. Loads insert new keys only (no rewrites).
+- `sec_event_ts()`: filings accepted more than 5 days after their filing date use the filing
+  date (09:00 ET) for `session_date`.
+- `python scripts/sec_edgar.py check` flags unmapped equities, mapped CIKs without filings and
+  holding periods that start/end >120 days outside the CIKs' filing span. Known exceptions:
+  FRC and SBNY (FDIC filers, no EDGAR filings), HOLX security 2283 (held after going private).
