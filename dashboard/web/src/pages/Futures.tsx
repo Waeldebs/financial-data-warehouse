@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApi, useApp, q, fmt, cls, seriesColor, themeInk } from '../lib.tsx';
-import { Card, Chart, DataTable, Kpi, Loading, ErrorBox } from '../components.tsx';
+import { Card, Chart, DataTable, Kpi, Loading, PageSkeleton, ErrorBox } from '../components.tsx';
 
 type Theme = 'dark' | 'light';
 const bp = (x: number | null | undefined, d = 1) => (x == null || !Number.isFinite(x) ? '—' : `${x >= 0 ? '+' : ''}${(x * 1e4).toFixed(d)} bp`);
@@ -87,7 +87,7 @@ export function Futures() {
   ];
 
   if (d.error) return <div className="grid"><div className="c12"><ErrorBox error={d.error} /></div></div>;
-  if (!data) return <div className="grid"><div className="c12"><Loading /></div></div>;
+  if (!data) return <PageSkeleton text="Loading futures" />;
   return (
     <div className="grid">
       <div className="c12 row">

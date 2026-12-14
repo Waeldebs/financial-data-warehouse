@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApi, useApp, q, fmt, cls, sectorColor, themeInk } from '../lib.tsx';
-import { Card, Chart, DataTable, Kpi, Loading, ErrorBox, ProxyBadge } from '../components.tsx';
+import { Card, Chart, DataTable, Kpi, Loading, PageSkeleton, ErrorBox, ProxyBadge } from '../components.tsx';
 import { hbars } from '../charts.ts';
 import { lines } from './Futures.tsx';
 
@@ -99,7 +99,7 @@ export function Risk() {
   ];
 
   if (d.error) return <div className="grid"><div className="c12"><ErrorBox error={d.error} /></div></div>;
-  if (!data) return <div className="grid"><div className="c12"><Loading /></div></div>;
+  if (!data) return <PageSkeleton text="Computing risk" />;
   return (
     <div className="grid">
       <div className="c12 row">

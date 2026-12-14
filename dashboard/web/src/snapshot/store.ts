@@ -85,3 +85,19 @@ export function ensureOhlcv(): Promise<void> {
   })();
   return snap.ohlcv;
 }
+
+/** SEC filings (~4 MB) are fetched only when an events view first needs them. */
+let evP: Promise<void> | null = null;
+export function ensureEvents(): Promise<void> {
+  if (!evP) evP = (async () => {
+    const e = JSON.parse(new TextDecoder().decode(await fetchGz('data/events.json.gz.b64.txt', 'SEC filings')));
+    const out = new Array(e.n);
+    for (let i = 0; i < e.n; i++) out[i] = {
+      security_id: e.sid[i], accession_no: e.acc[i], cik: e.cik[i], form: e.forms[e.form[i]], items: e.items[i] < 0 ? null : e.itemSets[e.items[i]].split(','),
+      filed_date: e.filed[i], accepted_at: e.accepted[i], report_date: e.report[i], session_date: e.session[i], primary_doc: e.doc[i],
+    };
+    snap.w.filings = out;
+    snap.w.indexFilings();
+  })();
+  return evP;
+}

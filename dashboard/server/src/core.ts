@@ -29,6 +29,7 @@ export interface FuturesRow {
   front_price: number | null; spx_close: number | null; fair_value_1m: number | null; rate: number | null; dividend_yield: number | null;
   carry: number | null; implied_carry: number | null; irx_discount_pct: number | null; market_carry?: number | null;
 }
+import type { Filing } from './events.ts';
 export const EQUITY = 'Equity';
 export class WarehouseCore {
   loadedAt = '';
@@ -63,6 +64,8 @@ export class WarehouseCore {
   indexRet!: Float64Array;
   indexCov!: Float64Array;               // share of equity weight with a Yahoo return
   sectorRet = new Map<string, Float64Array>();
+  /** Sector share of the covered (priced) equity weight used in indexRet at each interval; sums to 1. */
+  sectorShare = new Map<string, Float64Array>();
   concentration!: { n: Int32Array; top5: Float64Array; top10: Float64Array; hhi: Float64Array; eqWeight: Float64Array; pubDiffMax: Float64Array; pubN: Int32Array };
   changes: { date: string; prev: string; added: number[]; removed: number[]; idChanges: { from: number; to: number }[] }[] = [];
   /** Securities that are the same company under a new identifier (ISIN change): sid -> canonical (oldest) sid. */
@@ -83,6 +86,27 @@ export class WarehouseCore {
       if (f.length && f[j].trade_date <= this.dates[t] && f[j][field] != null) out[t] = f[j][field] as number;
     }
     return out;
+  }
+
+  /** SEC filings per security (view sec_filings_by_security), insert-only. */
+  filings: Filing[] = [];
+  /** Load outcome of the SEC filings read (null = not attempted, e.g. offline tests). */
+  filingsStatus: { companies: number; failed: number[]; error: string | null } | null = null;
+  /** canonical company id -> filings (deduplicated by accession), newest first */
+  filingsByCo = new Map<number, Filing[]>();
+  /** session date -> filings that can affect that session */
+  filingsBySession = new Map<string, Filing[]>();
+
+  indexFilings() {
+    this.filingsByCo = new Map(); this.filingsBySession = new Map();
+    const seen = new Set<string>();
+    const sorted = [...this.filings].sort((a, b) => (b.accepted_at ?? b.filed_date).localeCompare(a.accepted_at ?? a.filed_date) || a.accession_no.localeCompare(b.accession_no) || a.security_id - b.security_id);
+    for (const f of sorted) {
+      const co = this.canon(f.security_id), key = `${co}|${f.accession_no}`;
+      if (seen.has(key)) continue; seen.add(key);
+      let a = this.filingsByCo.get(co); if (!a) this.filingsByCo.set(co, a = []); a.push(f);
+      if (f.session_date) { let b = this.filingsBySession.get(f.session_date); if (!b) this.filingsBySession.set(f.session_date, b = []); b.push(f); }
+    }
   }
 
   latestTicker = new Map<number, string>();
@@ -165,6 +189,7 @@ export class WarehouseCore {
     this.indexRet = new Float64Array(D).fill(NaN);
     this.indexCov = new Float64Array(D).fill(NaN);
     this.sectorRet = new Map(this.sectors.map(s => [s, new Float64Array(D).fill(NaN)]));
+    this.sectorShare = new Map(this.sectors.map(s => [s, new Float64Array(D).fill(0)]));
     for (let t = 1; t < D; t++) {
       const h = this.days[t - 1];
       const c0 = this.calIdx.get(this.dates[t - 1]), c1 = this.calIdx.get(this.dates[t]);
@@ -183,7 +208,7 @@ export class WarehouseCore {
         sDen.set(sector, (sDen.get(sector) ?? 0) + w);
       }
       if (den > 0) { this.indexRet[t] = num_ / den; this.indexCov[t] = den / all; }
-      for (const [s, d] of sDen) if (d > 0) this.sectorRet.get(s)![t] = sNum.get(s)! / d;
+      for (const [s, d] of sDen) if (d > 0) { this.sectorRet.get(s)![t] = sNum.get(s)! / d; this.sectorShare.get(s)![t] = d / den; }
     }
 
     // constituent changes between consecutive sessions (equities only, instrument lines excluded);
@@ -223,6 +248,7 @@ export class WarehouseCore {
       for (const m of ms) { this.weightPanel.set(m, comb); if (first) this.firstHeld.set(m, first); if (last) this.lastHeld.set(m, last); }
       void r;
     }
+    this.indexFilings();
   }
 
   /** Canonical company id (first identifier) for a security. */

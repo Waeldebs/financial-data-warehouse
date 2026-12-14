@@ -38,3 +38,19 @@ In Claude cloud sessions the proxy injects the key; run with `NODE_USE_ENV_PROXY
 - Only `fund_session_dates` (stale holiday snapshots excluded) are used.
 - Securities without a verified Yahoo listing have no returns; ISIN changes (e.g. XOM 2026) appear as a
   new security and are flagged "ID change" in composition comparisons.
+
+## Tests and data-quality checks
+- `npm test`: offline unit and API tests on a synthetic warehouse (`server/test/fixture.ts`). Covers risk maths, the codec round-trip, the index reconstruction, instrument-line rules, breadth, contributions, futures alignment and idempotent responses.
+- `npm run check:live`: read-only invariants on the live warehouse:
+  - weights sum to 100%
+  - 495–515 equities per session
+  - no duplicates
+  - price coverage of at least 90%
+  - sane index returns
+  - sector shares sum to 1
+  - no large unpriced constituent
+  - instrument lines are real warrants or rights only
+  - futures complete, unique and near spot
+  - `derive()` is idempotent
+  It exits 1 on any failure.
+- `npm run check:export`: runs the snapshot export twice and checks the files are byte-identical.

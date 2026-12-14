@@ -220,6 +220,13 @@ python scripts/sp500_futures.py --check    # validation stats
 - **Validation (2019-2026)**: against true interpolation between `ES=F` and `ESZ26`
   (Jun-Sep 2026, 62 days, the only period Yahoo still serves a second contract): median
   gap 0.8 bp, max 8.5 bp. Against `fair_value_1m`: median +3 bp, p95 |gap| 18 bp.
+- **Idempotency**: `ES=F`, `^GSPC`, `IVV` and listed contracts go through `ingest_price_series`
+  (unchanged rows are not rewritten; corporate actions are only replaced when Yahoo removed
+  one). `daily_rates` and `futures_contracts` are compared with the stored rows and only new
+  or changed rows are sent. `--check-idempotent` proves it (dry run, exit 1 on any rewrite of
+  a settled row); checked 2026-12-13: a second run rewrote 0 rows.
+- **Tests**: `supabase/tests/sp500_futures_checks.sql` (data quality), unit tests for the
+  contract calendar in `tests/test_units.py`; see `tests/README.md`.
 - **Limits**: Yahoo's futures daily close is not synchronous with the 16:00 ET index close,
   so `implied_carry` on a single day is noisy (large in March 2020); `market_carry`
   averages it out. Yahoo drops expired contracts, so listed contracts (`ESZ26.CME`, ...)

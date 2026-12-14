@@ -95,6 +95,7 @@ function tableRows(table: string, fs: Filter[]): Row[] {
   const m = snap.meta!, w = snap.w;
   switch (table) {
     case 'securities': return m.securities;
+    case 'news_articles': case 'news_article_securities': case 'news_by_security': return (m as any).headlines ?? [];
     case 'sp500_futures_1m': return w.futures;
     case 'security_attributes': return m.attributes;
     case 'price_series': return m.series;

@@ -87,6 +87,36 @@ class YahooHelpers(unittest.TestCase):
         self.assertEqual(st["basis"], "split_unadjusted_close")
         self.assertEqual(st["pct"], 100.0)
 
+    def test_repair_ohlc(self):
+        # UA 2021-05-05 as Yahoo sent it: low above the open
+        row = {"d": "2021-05-05", "o": 20.870001, "h": 21.825001, "l": 21.0, "c": 21.129999}
+        fixes = self.yp.repair_ohlc(row)
+        self.assertEqual(row["l"], 20.870001)
+        self.assertEqual(row["h"], 21.825001)
+        self.assertEqual([(f["field"], f["vendor_value"]) for f in fixes], [("low", 21.0)])
+        self.assertEqual(self.yp.repair_ohlc(row), [])            # idempotent
+
+    def test_repair_ohlc_leaves_good_bars(self):
+        row = {"d": "2024-01-02", "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.5}
+        self.assertEqual(self.yp.repair_ohlc(row), [])
+        self.assertEqual((row["h"], row["l"]), (11.0, 9.0))
+
+    def test_diff_rows(self):
+        old = [{"trade_date": d, "open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0, "adj_close": 9.0, "volume": 100}
+               for d in ("2026-01-02", "2026-01-05", "2026-01-06", "2026-12-10")]
+        new = [{"d": "2026-01-02", "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.0, "a": 9.0000001, "v": 100},  # jitter only
+               {"d": "2026-01-05", "o": 10.0, "h": 11.0, "l": 8.5, "c": 10.0, "a": 9.0, "v": 100},        # historical OHLC
+               {"d": "2026-12-10", "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.0, "a": 8.9, "v": 100},        # recent adj move
+               {"d": "2026-12-11", "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.0, "a": 9.0, "v": 100}]        # new bar
+        r = self.yp.diff_rows(old, new, True, dt.date(2026, 12, 14))
+        self.assertEqual((r["inserted"], r["updated"], r["deleted"]), (1, 2, 1))   # 01-06 dropped by Yahoo
+        self.assertEqual((r["hist_ohlcv_changed"], r["hist_adj_only_changed"]), (2, 0))
+        self.assertEqual([x["d"] for x in r["sample"]], ["2026-01-05", "2026-01-06"])
+        self.assertEqual(r["sample"][0]["old"]["l"], 9.0)
+        r = self.yp.diff_rows(old, new, False, dt.date(2026, 12, 14))
+        self.assertEqual(r["deleted"], 0)
+        self.assertIsNone(self.yp.diff_rows(old[:1], new[:1], True, dt.date(2026, 12, 14))["sample"])
+
 
 class FuturesCalendar(unittest.TestCase):
     @classmethod
@@ -103,6 +133,88 @@ class FuturesCalendar(unittest.TestCase):
 
     def test_holiday_friday_moves_back(self):
         self.assertEqual(self.f.final_settlement(2026, 6), dt.date(2026, 6, 18))   # Juneteenth
+
+    def test_easter(self):
+        for y, d in [(2019, (4, 21)), (2024, (3, 31)), (2026, (4, 5)), (2027, (3, 28)), (2038, (4, 25))]:
+            self.assertEqual(self.f.easter(y), dt.date(y, *d))
+
+    def test_holiday_rules(self):
+        self.assertTrue(self.f.exchange_holiday(dt.date(2008, 3, 21)))    # Good Friday
+        self.assertTrue(self.f.exchange_holiday(dt.date(2027, 6, 18)))    # Juneteenth Sat -> Fri
+        self.assertTrue(self.f.exchange_holiday(dt.date(2033, 6, 20)))    # Juneteenth Sun -> Mon
+        self.assertFalse(self.f.exchange_holiday(dt.date(2021, 6, 18)))   # before NYSE observed it
+        self.assertFalse(self.f.exchange_holiday(dt.date(2025, 6, 20)))
+
+    def test_settlement_on_holiday_moves_back(self):
+        self.assertEqual(self.f.final_settlement(2008, 3), dt.date(2008, 3, 20))   # Good Friday
+        self.assertEqual(self.f.final_settlement(2027, 6), dt.date(2027, 6, 17))   # audit 2026-12-13
+        self.assertEqual(self.f.final_settlement(2032, 6), dt.date(2032, 6, 17))
+        self.assertEqual(self.f.final_settlement(2033, 6), dt.date(2033, 6, 17))   # holiday is Monday
+
+    def test_settlements_are_business_days(self):
+        for c in self.f.es_contracts(2000, 2060):
+            d = dt.date.fromisoformat(c["final_settlement"])
+            self.assertLess(d.weekday(), 5, c)
+            self.assertFalse(self.f.exchange_holiday(d), c)
+            self.assertIn(d.day, range(14, 22), c)
+
+    def test_observed_roll_dates(self):
+        # Yahoo ES=F switched contract the session after these dates (basis jump checked 2019-2026)
+        for y, m, d in [(2019, 3, 15), (2020, 3, 20), (2022, 6, 17), (2024, 12, 20), (2026, 9, 18)]:
+            self.assertEqual(self.f.final_settlement(y, m), dt.date(y, m, d))
+
+    def test_same_ignores_float_noise_only(self):
+        self.assertTrue(self.f.same({"v": 4.21, "d": "2024-01-02"}, {"v": 4.21 + 1e-12, "d": "2024-01-02"}))
+        self.assertFalse(self.f.same({"v": 4.21}, {"v": 4.22}))
+        self.assertFalse(self.f.same(None, {"v": 1.0}))
+        self.assertFalse(self.f.same({"d": "2027-06-18"}, {"d": "2027-06-17"}))
+
+    def test_upsert_changed_sends_only_changes(self):
+        sent = []
+        orig = self.f.call
+        self.f.call = lambda s, m, path, **kw: sent.append(kw["json"])
+        try:
+            rows = [{"k": 1, "v": 1.0}, {"k": 2, "v": 2.0}, {"k": 3, "v": 3.0}]
+            n = self.f.upsert_changed(None, "t", rows, [{"k": 1, "v": 1.0}, {"k": 2, "v": 2.5}, None], False)
+            self.assertEqual(n, 2)
+            self.assertEqual(sent, [[{"k": 2, "v": 2.0}, {"k": 3, "v": 3.0}]])
+            sent.clear()
+            self.assertEqual(self.f.upsert_changed(None, "t", rows[:1], [rows[0]], False), 0)
+            self.assertEqual(sent, [])                         # unchanged re-run sends nothing
+        finally:
+            self.f.call = orig
+
+    def test_every_paged_read_is_ordered(self):
+        """Range paging without a total order can skip or repeat rows; get_all refuses it.
+        Run the whole loader (dry run) against fakes so every read goes through get_all."""
+        import yahoo_prices
+        f = self.f
+        reads = []
+
+        class Resp:
+            def __init__(self, rows): self._rows = rows
+            def json(self): return self._rows
+
+        def fake_call(s, method, path, params=None, **kw):
+            if method == "GET":
+                reads.append((path, dict(params or {})))
+                return Resp([{"series_id": 1}] if path.endswith("/price_series") else [])
+            return Resp(None)
+
+        bar = {"d": "2024-01-02", "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "a": 1.0, "v": 1}
+        saved = (f.call, yahoo_prices.call, f.fetch, f.session, sys.argv)
+        f.call = yahoo_prices.call = fake_call
+        f.fetch = lambda sym, start, end: ({"currency": "USD", "exchange": "X"}, [bar],
+                                           [{"d": "2024-01-02", "t": "dividend", "v": 0.5}])
+        f.session = lambda: None
+        sys.argv = ["sp500_futures.py", "--check-idempotent", "--end", "2024-06-01"]
+        try:
+            f.main()                                  # raises ValueError on an unordered read
+        finally:
+            f.call, yahoo_prices.call, f.fetch, f.session, sys.argv = saved
+        self.assertGreater(len(reads), 5)
+        for path, params in reads:
+            self.assertIn("order", params, path)
 
     def test_contract_codes(self):
         cs = self.f.es_contracts(2026, 2026)

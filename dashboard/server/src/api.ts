@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import { WarehouseCore as Warehouse, EQUITY } from './core.ts';
+import { classify, filingTitle, filingUrl, KINDS, KIND_LABEL, Filing } from './events.ts';
 import { riskReport, rolling, moments, Bench, ANN } from './risk.ts';
 import { get, getAll, getPage, count, rpc, Row } from './rest.ts';
 
@@ -27,8 +28,14 @@ export function api(w: Warehouse) {
     next();
   };
 
-  r.get('/status', (_req, res) => res.json({ status: w.status, progress: w.progress, error: w.error, loadedAt: w.loadedAt }));
+  r.get('/status', (_req, res) => res.json({ status: w.status, progress: w.progress, error: w.error, loadedAt: w.loadedAt, filings: w.filingsStatus }));
   r.use(ready);
+  // An unknown sector is a client error (400), never a 500 or a silent empty result.
+  r.use((req: Request, res: Response, next: () => void) => {
+    const sec = qs(req, 'sector');
+    if (sec && !w.sectors.includes(sec)) return res.status(400).json({ error: `unknown sector "${sec}"`, sectors: w.sectors });
+    next();
+  });
 
   const range = (req: Request) => {
     const a = w.snap(qs(req, 'start') ?? w.dates[0]), b = w.snap(qs(req, 'end'));
@@ -172,7 +179,7 @@ export function api(w: Warehouse) {
   });
 
   // ---------- Daily brief: what changed versus the previous IVV session ----------
-  r.get('/daily', (req, res) => {
+  r.get('/daily', async (req, res) => {
     const asked = w.snap(qs(req, 'date')), t = Math.max(1, asked), tp = t - 1;
     const c0 = w.calSnap(w.dates[tp]), c1 = w.calSnap(w.dates[t]);
     const h = w.days[t], hp = w.days[tp];
@@ -195,12 +202,26 @@ export function api(w: Warehouse) {
     const ev = w.changes.find(c => c.date === w.dates[t]);
     const name = (s: number) => ({ security_id: s, ticker: w.ticker(s), name: w.latestAttr.get(s)?.name ?? null });
     const withRet = rows.filter(x => x.ret != null);
+    const hlDay = await headlines(null, w.dates[t], w.dates[t], 500);
     res.json({
+      headlinesError: hlDay.error ?? null,
       date: w.dates[t], prev: w.dates[tp], firstSessionAsked: asked === 0 ? w.dates[0] : null, indexReturn: r6(w.indexRet[t]), coverage: r6(w.indexCov[t]),
       breadth: { up: withRet.filter(x => x.ret! > 0).length, down: withRet.filter(x => x.ret! < 0).length, flat: withRet.filter(x => x.ret === 0).length },
       sectors: w.sectors.filter(s => s !== 'Other' && s !== 'Unknown').map(s => ({ sector: s, ret: r6(w.sectorRet.get(s)![t]), weight: r6(w.sectorWeights.get(s)![t]), weightChange: r6(w.sectorWeights.get(s)![t] - w.sectorWeights.get(s)![tp]) })),
       rows, entered: (ev?.added ?? []).map(name), left: (ev?.removed ?? []).map(name), idChanges: (ev?.idChanges ?? []).map(x => ({ from: name(x.from), to: name(x.to) })),
       sessions: w.dates.slice(Math.max(0, t - 30), Math.min(w.dates.length, t + 31)),
+      events: (() => {
+        const byCo = new Map(rows.map(r => [w.canon(r.security_id), r]));
+        return (w.filingsBySession.get(w.dates[t]) ?? []).filter(f => byCo.has(w.canon(f.security_id)))
+          .map(f => { const r = byCo.get(w.canon(f.security_id))!; return { ...evRow(f), ret: r.ret, contribution: r.contribution, weight: r.weight }; })
+          .sort((a, b) => Math.abs(b.ret ?? 0) - Math.abs(a.ret ?? 0)); // biggest movers first
+      })(),
+      headlines: await (async () => {
+        const byCo = new Map(rows.map(r => [w.canon(r.security_id), r]));
+        const hl = hlDay;
+        return hl.filter(h => byCo.has(h.security_id)).map(h => ({ ...h, ret: byCo.get(h.security_id)!.ret }))
+          .sort((a, b) => Math.abs(b.ret ?? 0) - Math.abs(a.ret ?? 0));
+      })(),
     });
   });
 
@@ -273,6 +294,97 @@ export function api(w: Warehouse) {
     const bench = B[key] ?? B.index;
     const win = Math.max(10, Math.min(252, Number(qs(req, 'window')) || 63));
     res.json({ ...riskReport(w, bench, t0, t1, { top: 60, window: win }), benches: Object.values(B).map(b => ({ key: b.key, label: b.label })) });
+  });
+
+  // ---------------- Company events: SEC filings + headlines ----------------
+  const EVENTS_NOTE = 'SEC EDGAR filings (8-K, 10-K, 10-Q, 20-F, 6-K and amendments) for S&P 500 companies since 2019, from view sec_filings_by_security. "Session" = first IVV session a filing can affect (16:00 ET cut-off). Headlines come from view news_by_security when loaded.';
+  const evRow = (f: Filing) => {
+    const co = w.canon(f.security_id);
+    return {
+      session: f.session_date, filed: f.filed_date, accepted: f.accepted_at, security_id: co, ticker: w.ticker(co), name: w.latestAttr.get(co)?.name ?? null,
+      sector: w.latestAttr.get(co)?.sector ?? null, form: f.form, items: f.items, kind: classify(f), title: filingTitle(f), url: filingUrl(f), accession: f.accession_no,
+    };
+  };
+  // Headlines: read from the base tables (indexed on published_at / security_id); the view's computed
+  // session_date times out. The session is derived here with the same 16:00 ET cut-off.
+  const etParts = (ts: string) => {
+    const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date(ts));
+    const g = (k: string) => p.find(x => x.type === k)?.value ?? '00';
+    return { date: `${g('year')}-${g('month')}-${g('day')}`, mins: (Number(g('hour')) % 24) * 60 + Number(g('minute')) };
+  };
+  const sessionOf = (ts: string) => {
+    const { date, mins } = etParts(ts);
+    let t = w.snap(date); // last session <= date
+    if (w.dates[t] < date || mins >= 16 * 60) t++; // after the close (or a non-session day): next session
+    return w.dates[t] ?? null;
+  };
+  /** UTC instant of 16:00 New York time on a date. */
+  const closeUtc = (d: string) => { for (const h of [20, 21]) { const ts = `${d}T${h}:00:00Z`; const e = etParts(ts); if (e.date === d && e.mins === 16 * 60) return ts; } return `${d}T21:00:00Z`; };
+  const hlCache = new Map<string, { at: number; rows: any[]; error: string | null }>();
+  const headlines = async (sids: number[] | null, start: string, end: string, limit = 200): Promise<any[] & { error?: string | null }> => {
+    const key = `${sids?.join(',') ?? '*'}|${start}|${end}|${limit}`, hit = hlCache.get(key);
+    if (hit && Date.now() - hit.at < 600_000) return Object.assign(hit.rows.slice(), { error: hit.error });
+    // published window that maps to sessions start..end: (close of the session before start, close of end]
+    const t0 = w.dateIdx.get(start) ?? w.snap(start), from = t0 > 0 ? closeUtc(w.dates[t0 - 1]) : `${start}T00:00:00Z`, to = closeUtc(end);
+    const cols = 'article_id,published_at,headline,url,publisher,n_symbols';
+    const path = sids
+      ? `news_article_securities?select=security_id,news_articles!inner(${cols})&security_id=in.(${sids.join(',')})&news_articles.published_at=gt.${from}&news_articles.published_at=lte.${to}&order=news_articles(published_at).desc&limit=${limit}`
+      : `news_articles?select=${cols},news_article_securities(security_id)&published_at=gt.${from}&published_at=lte.${to}&order=published_at.desc&limit=${limit}`;
+    let rows: any[] = [], error: string | null = null;
+    try {
+      const raw = await get<any>(path);
+      rows = sids
+        ? raw.map(r => ({ ...r.news_articles, security_id: w.canon(r.security_id) }))
+        : raw.flatMap(a => (a.news_article_securities ?? []).filter((x: any) => w.securities.has(x.security_id)).slice(0, 3).map((x: any) => ({ ...a, news_article_securities: undefined, security_id: w.canon(x.security_id) })));
+      rows = rows.map(r => ({ ...r, ticker: w.ticker(r.security_id), session_date: sessionOf(r.published_at) }));
+    } catch (e: any) { error = String(e?.message ?? e).slice(0, 200); }
+    hlCache.set(key, { at: Date.now(), rows, error });
+    if (hlCache.size > 500) hlCache.delete(hlCache.keys().next().value!);
+    return Object.assign(rows, { error });
+  };
+
+  r.get('/events', async (req, res) => {
+    const [t0, t1] = range(req);
+    const start = w.dates[t0], end = w.dates[t1];
+    const sid = qs(req, 'security_id') ? Number(qs(req, 'security_id')) : null;
+    const kinds = new Set((qs(req, 'kinds') ?? '').split(',').filter(Boolean));
+    const term = (qs(req, 'q') ?? '').trim().toUpperCase();
+    const sector = qs(req, 'sector');
+    const src = sid != null ? (w.filingsByCo.get(w.canon(sid)) ?? []) : [...w.filingsByCo.values()].flat();
+    const inRange = src.filter(f => (f.session_date ?? f.filed_date) >= start && (f.session_date ?? f.filed_date) <= end).map(evRow)
+      .filter(e => !sector || e.sector === sector);
+    const byKind: Record<string, number> = Object.fromEntries(KINDS.map(k => [k, 0]));
+    for (const e of inRange) byKind[e.kind]++;
+    let rows = inRange.filter(e => (!kinds.size || kinds.has(e.kind)) && (!term || e.ticker.toUpperCase().includes(term) || (e.name ?? '').toUpperCase().includes(term) || e.title.toUpperCase().includes(term)));
+    rows.sort((a, b) => (b.accepted ?? b.filed).localeCompare(a.accepted ?? a.filed));
+    // monthly counts per kind (for the timeline chart)
+    const months = new Map<string, Record<string, number>>();
+    for (const e of rows) { const m = (e.session ?? e.filed).slice(0, 7); let o = months.get(m); if (!o) months.set(m, o = {}); o[e.kind] = (o[e.kind] ?? 0) + 1; }
+    const total = rows.length, limit = Math.min(5000, Number(qs(req, 'limit')) || 2000);
+    const news = await headlines(sid != null ? w.group(sid) : null, start, end, sid != null ? 500 : 200);
+    res.json({
+      start, end, total, truncated: total > limit, rows: rows.slice(0, limit), byKind, kinds: KINDS.map(k => ({ key: k, label: KIND_LABEL[k] })),
+      monthly: [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, c]) => ({ month, ...c })),
+      headlines: news, headlinesError: (news as any).error ?? null, filingsStatus: w.filingsStatus, note: EVENTS_NOTE,
+    });
+  });
+
+  r.get('/events/coverage', async (_req, res) => {
+    const D = w.dates.length - 1, h = w.days[D];
+    const cons = new Set<number>();
+    for (let k = 0; k < h.sid.length; k++) if (w.securities.get(h.sid[k])?.asset_class === EQUITY && !w.instrumentLines.has(h.sid[k])) cons.add(w.canon(h.sid[k]));
+    const withF = [...cons].filter(c => (w.filingsByCo.get(c)?.length ?? 0) > 0);
+    const missing = [...cons].filter(c => !(w.filingsByCo.get(c)?.length)).map(c => ({ security_id: c, ticker: w.ticker(c), name: w.latestAttr.get(c)?.name ?? null }));
+    const years: Record<string, number> = {};
+    for (const fs of w.filingsByCo.values()) for (const f of fs) years[f.filed_date.slice(0, 4)] = (years[f.filed_date.slice(0, 4)] ?? 0) + 1;
+    const last = w.filings.reduce((m, f) => (f.filed_date > m ? f.filed_date : m), '');
+    let news: any = null;
+    try {
+      const [first, latest] = await Promise.all([get<any>('news_articles?select=published_at&order=published_at.asc&limit=1'), get<any>('news_articles?select=published_at&order=published_at.desc&limit=1')]);
+      news = { first: first[0]?.published_at ?? null, last: latest[0]?.published_at ?? null, rows: await count('news_articles').catch(() => null) };
+    } catch { news = null; }
+    const unique = new Set(w.filings.map(f => `${f.cik}|${f.accession_no}`)).size;
+    res.json({ constituents: cons.size, withFilings: withF.length, missing, filings: w.filings.length, uniqueFilings: unique, filingsStatus: w.filingsStatus, failedTickers: (w.filingsStatus?.failed ?? []).map(x => w.ticker(x)), companies: w.filingsByCo.size, lastFiled: last, years, news });
   });
 
   r.get('/composition', (req, res) => {
@@ -355,8 +467,9 @@ export function api(w: Warehouse) {
     res.json({
       security: s, latest: w.latestAttr.get(sid) ?? null, ticker: w.ticker(sid), attributes: attrs, tickerHistory: tickerHist,
       priceMap: pm, series, prices, actions, weights,
+      events: (w.filingsByCo.get(w.canon(sid)) ?? []).map(evRow), headlines: await headlines(w.group(sid), w.dates[0], w.dates[w.dates.length - 1], 1000),
       first_held: w.firstHeld.get(sid) ?? null, last_held: w.lastHeld.get(sid) ?? null,
-      notes: { weights: WEIGHT_NOTE, prices: pm?.status === 'verified' ? 'Yahoo Finance daily OHLCV (split-adjusted close; adj. close also dividend-adjusted).' : 'No verified Yahoo listing: only IVV-reported prices are available.' },
+      notes: { events: EVENTS_NOTE, weights: WEIGHT_NOTE, prices: pm?.status === 'verified' ? 'Yahoo Finance daily OHLCV (split-adjusted close; adj. close also dividend-adjusted).' : 'No verified Yahoo listing: only IVV-reported prices are available.' },
     });
   });
 
@@ -392,6 +505,7 @@ export function api(w: Warehouse) {
   });
 
   // ---------- Data quality ----------
+  let tableStats: { at: number; p: Promise<(number | null)[]> } | null = null;
   r.get('/quality', async (_req, res) => {
     const c = w.concentration;
     const coverage = w.dates.map((d, t) => ({ date: d, rows: w.days[t].sid.length, equities: c.n[t], equityWeight: r6(c.eqWeight[t]), yahooCoverage: r6(w.indexCov[t]), publishedRows: c.pubN[t], maxPubDiff: r6(c.pubDiffMax[t]) }));
@@ -403,7 +517,9 @@ export function api(w: Warehouse) {
     const discrepancies = [...w.priceMap.values()].filter(p => p.status === 'verified' && (p.discrepancy_days ?? 0) > 0).map(p => ({ security_id: p.security_id, ticker: w.ticker(p.security_id), name: w.latestAttr.get(p.security_id)?.name ?? null, symbol: p.series_id != null ? w.series.get(p.series_id)?.symbol : null, overlap_days: p.overlap_days, discrepancy_days: p.discrepancy_days, match_pct: p.match_pct, median_diff_pct: p.median_diff_pct, missing_days: p.missing_days, match_method: p.match_method })).sort((a, b) => (b.discrepancy_days ?? 0) - (a.discrepancy_days ?? 0));
     const equityIds = [...w.securities.values()].filter(s => s.asset_class === EQUITY).map(s => s.security_id);
     const tables = ['fund_holdings', 'daily_prices', 'corporate_actions', 'securities', 'security_attributes', 'fund_holding_dates', 'price_series', 'security_price_map'];
-    const [dbBytes, ...counts] = await Promise.all([rpc<number>('warehouse_db_bytes').catch(() => null), ...tables.map(t => count(t).catch(() => null))]);
+    // Exact row counts on million-row tables cost ~1 s: cache them for 10 minutes.
+    if (!tableStats || Date.now() - tableStats.at > 600_000) tableStats = { at: Date.now(), p: Promise.all([rpc<number>('warehouse_db_bytes').catch(() => null), ...tables.map(t => count(t).catch(() => null))]) };
+    const [dbBytes, ...counts] = await tableStats.p;
     const lastLoaded = w.ledger.reduce((m, l) => (l.loaded_at && l.loaded_at > m ? l.loaded_at : m), '');
     const lastPrice = [...w.series.values()].reduce((m, s) => (s.last_fetched_at > m ? s.last_fetched_at : m), '');
     res.json({
