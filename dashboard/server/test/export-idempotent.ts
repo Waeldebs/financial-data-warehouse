@@ -10,7 +10,7 @@ const run = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snap-'));
   execFileSync(process.execPath, ['--import', 'tsx', 'server/scripts/export-snapshot.ts', dir], { stdio: 'ignore', env: process.env });
   const out: Record<string, string> = {};
-  for (const f of ['holdings.bin.gz', 'prices.bin.gz', 'ohlcv.bin.gz']) out[f] = createHash('sha256').update(fs.readFileSync(path.join(dir, f))).digest('hex');
+  for (const f of ['holdings.bin.gz', 'prices.bin.gz', 'ohlcv.bin.gz', 'events.json.gz', 'news.json.gz']) out[f] = createHash('sha256').update(fs.readFileSync(path.join(dir, f))).digest('hex');
   const meta = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(dir, 'meta.json.gz'))).toString());
   delete meta.exportedAt; delete meta.counts; delete meta.dbBytes;
   out['meta (minus timestamps/counts)'] = createHash('sha256').update(JSON.stringify(meta)).digest('hex');
