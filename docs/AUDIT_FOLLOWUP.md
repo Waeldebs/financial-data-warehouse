@@ -27,6 +27,7 @@ Migrations: `20261213220000_audit_fixes.sql`, `20261213221000_stale_snapshot_rul
 - Bad IVV prices: `holding_price_flags` (IP 2026-12-04 at 23.66 vs ~32). Facts unchanged; check `ivv_vs_yahoo_return_gaps` ignores flagged lines and finds no other gaps over 15%.
 - Split classifier: early/late split bookings (COO, SNDK) now classified as splits.
 - #8 (diff-based reload): migration `20261214031000_holdings_diff_reload.sql` written, needs a Supabase confirmation to apply (it deletes vanished lines), so it is not applied yet.
+- Every price load writes one `price_load_log` row per listing: inserted/updated/deleted bars, historical (older than 7 days) OHLCV changes vs adj-close-only changes, and up to 5 old/new samples. Check `historical_bars_changed_30d` warns on any historical OHLCV change. The 00:11 UTC re-fetch on 2026-12-14 that changed history without a trace was the UA/HUBB OHLC repair (2 `low` values on 2021-05-05, see `price_corrections`). The first two log rows (log_id 1-2) have wrong insert counts from an unordered paging bug, fixed before merge (`get_all` now requires an order).
 - Still open (low): two securities on one listing held the same day (STX 2021-05-19, COO 2024-02-16) are summed in per-listing unit totals.
 
 ## Open issues

@@ -101,6 +101,22 @@ class YahooHelpers(unittest.TestCase):
         self.assertEqual(self.yp.repair_ohlc(row), [])
         self.assertEqual((row["h"], row["l"]), (11.0, 9.0))
 
+    def test_diff_rows(self):
+        old = [{"trade_date": d, "open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0, "adj_close": 9.0, "volume": 100}
+               for d in ("2026-01-02", "2026-01-05", "2026-01-06", "2026-12-10")]
+        new = [{"d": "2026-01-02", "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.0, "a": 9.0000001, "v": 100},  # jitter only
+               {"d": "2026-01-05", "o": 10.0, "h": 11.0, "l": 8.5, "c": 10.0, "a": 9.0, "v": 100},        # historical OHLC
+               {"d": "2026-12-10", "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.0, "a": 8.9, "v": 100},        # recent adj move
+               {"d": "2026-12-11", "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.0, "a": 9.0, "v": 100}]        # new bar
+        r = self.yp.diff_rows(old, new, True, dt.date(2026, 12, 14))
+        self.assertEqual((r["inserted"], r["updated"], r["deleted"]), (1, 2, 1))   # 01-06 dropped by Yahoo
+        self.assertEqual((r["hist_ohlcv_changed"], r["hist_adj_only_changed"]), (2, 0))
+        self.assertEqual([x["d"] for x in r["sample"]], ["2026-01-05", "2026-01-06"])
+        self.assertEqual(r["sample"][0]["old"]["l"], 9.0)
+        r = self.yp.diff_rows(old, new, False, dt.date(2026, 12, 14))
+        self.assertEqual(r["deleted"], 0)
+        self.assertIsNone(self.yp.diff_rows(old[:1], new[:1], True, dt.date(2026, 12, 14))["sample"])
+
 
 class FuturesCalendar(unittest.TestCase):
     @classmethod
