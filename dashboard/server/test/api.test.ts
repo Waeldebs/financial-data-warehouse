@@ -71,3 +71,12 @@ test('events: filters by company and kind; daily lists the session filings with 
   const d = await get('/api/daily?date=2024-01-04');
   assert.equal(d.events.length, 2); assert.ok(d.events.every((x: any) => x.ret != null));
 });
+
+test('headlines: in-memory news (snapshot) maps to sessions and filters by company', async () => {
+  const s = await get('/api/stock/1');
+  assert.deepEqual(s.headlines.map((h: any) => [h.article_id, h.session_date]), [[3, '2024-01-04'], [1, '2024-01-03']]);
+  const d = await get('/api/daily?date=2024-01-04');
+  assert.deepEqual(d.headlines.map((h: any) => `${h.article_id}:${h.ticker}`).sort(), ['2:BBB', '3:AAA', '3:BBB']);
+  const c = await get('/api/events/coverage');
+  assert.equal(c.news.rows, 3);
+});

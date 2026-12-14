@@ -68,7 +68,7 @@ const actions = await getAll<any>('corporate_actions?select=series_id,ex_date,ac
 const tickerHist = await getAll<any>('security_ticker_history?select=security_id,ticker,first_seen,last_seen&order=security_id,first_seen');
 const funds = await getAll<any>('funds?select=*&order=fund_id');
 const sources = await getAll<any>('data_sources?select=*&order=source_id');
-const tables = ['sec_filings_by_security', 'sp500_futures_1m', 'fund_holdings', 'daily_prices', 'corporate_actions', 'securities', 'security_attributes', 'fund_holding_dates', 'price_series', 'security_price_map'];
+const tables = ['news_articles', 'news_article_securities', 'sec_filings_by_security', 'sp500_futures_1m', 'fund_holdings', 'daily_prices', 'corporate_actions', 'securities', 'security_attributes', 'fund_holding_dates', 'price_series', 'security_price_map'];
 const counts = Object.fromEntries(await Promise.all(tables.map(async t => [t, await count(t).catch(() => null)])));
 const dbBytes = await rpc<number>('warehouse_db_bytes').catch(() => null);
 
@@ -93,6 +93,23 @@ fs.writeFileSync(path.join(out, 'ohlcv.bin.gz'), zlib.gzipSync(xw.bytes(), { lev
     filed: fl.map(f => f.filed_date), accepted: fl.map(f => f.accepted_at), report: fl.map(f => f.report_date), session: fl.map(f => f.session_date), doc: fl.map(f => f.primary_doc),
   };
   fs.writeFileSync(path.join(out, 'events.json.gz'), zlib.gzipSync(JSON.stringify(ev), { level: 9 }));
+}
+// ---- News headlines (FNSPID): links sorted newest first, column store; date-only stamps stored as YYYY-MM-DD ----
+{
+  const arts = await getAll<any>('news_articles?select=article_id,published_at,headline,url,publisher,n_symbols&order=article_id');
+  const links = await getAll<any>('news_article_securities?select=article_id,security_id&order=article_id,security_id');
+  const byId = new Map(arts.map(a => [a.article_id, a]));
+  const ls = links.filter(l => byId.has(l.article_id)).map(l => ({ ...l, a: byId.get(l.article_id), t: Date.parse(byId.get(l.article_id).published_at) }))
+    .sort((x, y) => y.t - x.t || y.article_id - x.article_id || x.security_id - y.security_id);
+  const dict = (vals: (string | null)[]) => { const d: string[] = []; const ix = new Map<string, number>(); return { d, idx: vals.map(v => { if (v == null) return -1; let i = ix.get(v); if (i == null) { i = d.length; d.push(v); ix.set(v, i); } return i; }) }; };
+  const pubs = dict(ls.map(l => l.a.publisher));
+  const iso = (ts: string) => new Date(ts).toISOString();
+  const news = {
+    n: ls.length, sid: ls.map(l => l.security_id), aid: ls.map(l => l.article_id),
+    ts: ls.map(l => { const z = iso(l.a.published_at); return z.endsWith('T00:00:00.000Z') ? z.slice(0, 10) : z.slice(0, 19) + 'Z'; }),
+    hl: ls.map(l => l.a.headline), url: ls.map(l => l.a.url), pub: pubs.idx, pubs: pubs.d, ns: ls.map(l => l.a.n_symbols),
+  };
+  fs.writeFileSync(path.join(out, 'news.json.gz'), zlib.gzipSync(JSON.stringify(news), { level: 9 }));
 }
 // Artifact hosting serves text types only: also write base64 copies.
 for (const f of fs.readdirSync(out).filter(f => f.endsWith('.gz'))) fs.writeFileSync(path.join(out, `${f}.b64.txt`), fs.readFileSync(path.join(out, f)).toString('base64'));

@@ -320,6 +320,22 @@ export function api(w: Warehouse) {
   };
   /** UTC instant of 16:00 New York time on a date. */
   const closeUtc = (d: string) => { for (const h of [20, 21]) { const ts = `${d}T${h}:00:00Z`; const e = etParts(ts); if (e.date === d && e.mins === 16 * 60) return ts; } return `${d}T21:00:00Z`; };
+  /** Snapshot: same row shapes as the two PostgREST queries above, from the in-memory links (newest first). */
+  const localNews = (sids: number[] | null, from: string, to: string, limit: number): any[] => {
+    const set = sids ? new Set(sids) : null, out: any[] = [], t0 = Date.parse(from), t1 = Date.parse(to);
+    const art = (l: any) => ({ article_id: l.article_id, published_at: l.published_at, headline: l.headline, url: l.url, publisher: l.publisher, n_symbols: l.n_symbols });
+    let last: any = null;
+    for (const l of w.newsLocal!) {
+      const t = Date.parse(l.published_at);
+      if (t <= t0) break;
+      if (t > t1) continue;
+      if (set) { if (set.has(l.security_id)) { out.push({ security_id: l.security_id, news_articles: art(l) }); if (out.length >= limit) break; } continue; }
+      if (last?.article_id === l.article_id) { last.news_article_securities.push({ security_id: l.security_id }); continue; }
+      if (out.length >= limit) break;
+      out.push(last = { ...art(l), news_article_securities: [{ security_id: l.security_id }] });
+    }
+    return out;
+  };
   const hlCache = new Map<string, { at: number; rows: any[]; error: string | null }>();
   const headlines = async (sids: number[] | null, start: string, end: string, limit = 200): Promise<any[] & { error?: string | null }> => {
     const key = `${sids?.join(',') ?? '*'}|${start}|${end}|${limit}`, hit = hlCache.get(key);
@@ -332,7 +348,7 @@ export function api(w: Warehouse) {
       : `news_articles?select=${cols},news_article_securities(security_id)&published_at=gt.${from}&published_at=lte.${to}&order=published_at.desc&limit=${limit}`;
     let rows: any[] = [], error: string | null = null;
     try {
-      const raw = await get<any>(path);
+      const raw = w.newsLocal ? localNews(sids, from, to, limit) : await get<any>(path);
       rows = sids
         ? raw.map(r => ({ ...r.news_articles, security_id: w.canon(r.security_id) }))
         : raw.flatMap(a => (a.news_article_securities ?? []).filter((x: any) => w.securities.has(x.security_id)).slice(0, 3).map((x: any) => ({ ...a, news_article_securities: undefined, security_id: w.canon(x.security_id) })));
@@ -379,7 +395,10 @@ export function api(w: Warehouse) {
     for (const fs of w.filingsByCo.values()) for (const f of fs) years[f.filed_date.slice(0, 4)] = (years[f.filed_date.slice(0, 4)] ?? 0) + 1;
     const last = w.filings.reduce((m, f) => (f.filed_date > m ? f.filed_date : m), '');
     let news: any = null;
-    try {
+    if (w.newsLocal) {
+      const n = w.newsLocal;
+      news = n.length ? { first: n[n.length - 1].published_at, last: n[0].published_at, rows: new Set(n.map(l => l.article_id)).size } : null;
+    } else try {
       const [first, latest] = await Promise.all([get<any>('news_articles?select=published_at&order=published_at.asc&limit=1'), get<any>('news_articles?select=published_at&order=published_at.desc&limit=1')]);
       news = { first: first[0]?.published_at ?? null, last: latest[0]?.published_at ?? null, rows: await count('news_articles').catch(() => null) };
     } catch { news = null; }
