@@ -392,6 +392,7 @@ export function api(w: Warehouse) {
   });
 
   // ---------- Data quality ----------
+  let tableStats: { at: number; p: Promise<(number | null)[]> } | null = null;
   r.get('/quality', async (_req, res) => {
     const c = w.concentration;
     const coverage = w.dates.map((d, t) => ({ date: d, rows: w.days[t].sid.length, equities: c.n[t], equityWeight: r6(c.eqWeight[t]), yahooCoverage: r6(w.indexCov[t]), publishedRows: c.pubN[t], maxPubDiff: r6(c.pubDiffMax[t]) }));
@@ -403,7 +404,9 @@ export function api(w: Warehouse) {
     const discrepancies = [...w.priceMap.values()].filter(p => p.status === 'verified' && (p.discrepancy_days ?? 0) > 0).map(p => ({ security_id: p.security_id, ticker: w.ticker(p.security_id), name: w.latestAttr.get(p.security_id)?.name ?? null, symbol: p.series_id != null ? w.series.get(p.series_id)?.symbol : null, overlap_days: p.overlap_days, discrepancy_days: p.discrepancy_days, match_pct: p.match_pct, median_diff_pct: p.median_diff_pct, missing_days: p.missing_days, match_method: p.match_method })).sort((a, b) => (b.discrepancy_days ?? 0) - (a.discrepancy_days ?? 0));
     const equityIds = [...w.securities.values()].filter(s => s.asset_class === EQUITY).map(s => s.security_id);
     const tables = ['fund_holdings', 'daily_prices', 'corporate_actions', 'securities', 'security_attributes', 'fund_holding_dates', 'price_series', 'security_price_map'];
-    const [dbBytes, ...counts] = await Promise.all([rpc<number>('warehouse_db_bytes').catch(() => null), ...tables.map(t => count(t).catch(() => null))]);
+    // Exact row counts on million-row tables cost ~1 s: cache them for 10 minutes.
+    if (!tableStats || Date.now() - tableStats.at > 600_000) tableStats = { at: Date.now(), p: Promise.all([rpc<number>('warehouse_db_bytes').catch(() => null), ...tables.map(t => count(t).catch(() => null))]) };
+    const [dbBytes, ...counts] = await tableStats.p;
     const lastLoaded = w.ledger.reduce((m, l) => (l.loaded_at && l.loaded_at > m ? l.loaded_at : m), '');
     const lastPrice = [...w.series.values()].reduce((m, s) => (s.last_fetched_at > m ? s.last_fetched_at : m), '');
     res.json({

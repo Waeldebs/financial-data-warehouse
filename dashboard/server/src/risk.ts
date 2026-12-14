@@ -80,7 +80,10 @@ export function riskReport(w: WarehouseCore, bench: Bench, t0: number, t1: numbe
   const eqW = secs.reduce((a, s) => a + wEnd(s), 0);
   const sectors = secs.map((s, i) => {
     const m = moments(secRet[i], b);
-    const wt = wEnd(s) / eqW;
+    // average share of the sector in the priced index weight over the period (exact variance decomposition for the proxy index)
+    const sh = w.sectorShare.get(s)!; let a = 0, k = 0;
+    for (let t = t0 + 1; t <= t1; t++) if (Number.isFinite(w.indexRet[t])) { a += sh[t]; k++; }
+    const wt = k ? a / k : wEnd(s) / eqW;
     return {
       sector: s, weight: r6(wEnd(s)), vol: r6(Math.sqrt(m.vx * ANN)), variance: r6(m.vx * ANN), beta: r6(m.beta), corr: r6(m.corr),
       // share of benchmark variance explained by this sector's weighted covariance (sums to ~1 for the index benchmark)

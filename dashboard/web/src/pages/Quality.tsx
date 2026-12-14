@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useApi, useApp, fmt, seriesColor, themeInk } from '../lib.tsx';
-import { Card, Chart, DataTable, Kpi, Loading, ErrorBox } from '../components.tsx';
+import { Card, Chart, DataTable, Kpi, Loading, PageSkeleton, ErrorBox } from '../components.tsx';
 
 export function Quality() {
   const { theme, openStock } = useApp();
@@ -55,7 +55,7 @@ export function Quality() {
   }, [dd.data, theme]);
 
   if (qd.error) return <ErrorBox error={qd.error} />;
-  if (!d) return <Loading text="Auditing warehouse" />;
+  if (!d) return <PageSkeleton text="Auditing warehouse" />;
   const S = d.summary;
   const usedPct = S.dbBytes ? (S.dbBytes / S.dbLimitBytes) * 100 : null;
   return (
