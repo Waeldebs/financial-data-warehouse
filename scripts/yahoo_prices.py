@@ -168,6 +168,7 @@ def fetch(symbol, start: dt.date, end: dt.date):
                "l": _f(r.get("Low")), "c": _f(r.get("Close")), "a": _f(r.get("Adj Close")),
                "v": None if _f(r.get("Volume")) is None else int(r["Volume"])}
         if row["c"] is not None:
+            row["fixes"] = repair_ohlc(row)
             prices.append(row)
         if (_f(r.get("Dividends")) or 0) > 0:
             actions.append({"d": d.isoformat(), "t": "dividend", "v": _f(r["Dividends"], 8)})
@@ -183,6 +184,23 @@ def changed(old, new, rel=1e-5):
     if old is None or new is None:
         return (old is None) != (new is None)
     return abs(old - new) > rel * abs(old)
+
+
+def repair_ohlc(row: dict) -> list[dict]:
+    """Rule 'ohlc_bounds': a bar's high/low must bracket open and close. Yahoo
+    occasionally sends a low above the open (UA, HUBB 2021-05-05). Widen high/low to
+    the bar's own extremes and return what was changed (kept in price_corrections).
+    Deterministic, so re-runs store the same repaired bar."""
+    vals = [v for v in (row["o"], row["h"], row["l"], row["c"]) if v is not None]
+    if len(vals) < 4:
+        return []
+    fixes = []
+    for key, field, want in (("h", "high", max(vals)), ("l", "low", min(vals))):
+        if row[key] != want:
+            fixes.append({"trade_date": row["d"], "field": field, "vendor_value": row[key],
+                          "stored_value": want, "rule": "ohlc_bounds"})
+            row[key] = want
+    return fixes
 
 
 def match_stats(prices, actions, ivv, calendar):
@@ -261,10 +279,18 @@ def main() -> int:
         stats["full" if full else "incremental"] += 1
         if a.dry_run:
             return -1
-        return call(s, "POST", "/rest/v1/rpc/ingest_price_series", json={
+        fixes = [f for p in prices for f in p.get("fixes", [])]
+        payload = [{k: v for k, v in p.items() if k != "fixes"} for p in prices]
+        series_id = call(s, "POST", "/rest/v1/rpc/ingest_price_series", json={
             "p_source": SOURCE, "p_symbol": symbol, "p_currency": meta["currency"],
             "p_exchange": meta["exchange"], "p_full": full,
-            "p_prices": prices, "p_actions": actions}).json()
+            "p_prices": payload, "p_actions": actions}).json()
+        if fixes:   # record what the vendor sent; existing rows are left as they are
+            call(s, "POST", "/rest/v1/price_corrections", params={"on_conflict": "series_id,trade_date,field"},
+                 json=[f | {"series_id": series_id} for f in fixes],
+                 headers={"Prefer": "resolution=ignore-duplicates,return=minimal"})
+            print(f"  {symbol}: repaired {len(fixes)} OHLC value(s)", flush=True)
+        return series_id
 
     def load_full(symbol):
         if symbol not in cache:
