@@ -50,6 +50,9 @@ PAGE = 1000
 
 # --- Supabase helpers ---------------------------------------------------------------
 def get_all(s, path, params):
+    """All rows, paged with Range headers. Paging needs a total order, else pages overlap."""
+    if "order" not in params:
+        raise ValueError(f"get_all({path}) needs an 'order' param for stable paging")
     out, start = [], 0
     while True:
         r = call(s, "GET", path, params=params, headers={"Range": f"{start}-{start + PAGE - 1}"})
@@ -186,6 +189,47 @@ def changed(old, new, rel=1e-5):
     return abs(old - new) > rel * abs(old)
 
 
+HIST_DAYS = 7   # Yahoo may revise the latest bars; older OHLCV changes are logged as "historical"
+
+
+def diff_rows(existing: list[dict], prices: list[dict], full: bool, today: dt.date) -> dict:
+    """What an ingest will change, with the same rules as ingest_price_series: counts of
+    inserted/updated/deleted bars, historical (older than HIST_DAYS) OHLCV changes, adj-only
+    changes, and up to 5 sample historical changes with old and new values."""
+    hist = str(today - dt.timedelta(days=HIST_DAYS))
+    have = {r["trade_date"]: r for r in existing}
+    sent = {p["d"]: p for p in prices}
+    out = {"rows_sent": len(prices), "inserted": 0, "updated": 0, "deleted": 0,
+           "hist_ohlcv_changed": 0, "hist_adj_only_changed": 0, "sample": []}
+    keys = (("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"), ("volume", "v"))
+    for d, p in sorted(sent.items()):
+        o = have.get(d)
+        if o is None:
+            out["inserted"] += 1
+            continue
+        ohlcv = any(o[k] != p[j] for k, j in keys)
+        if not (ohlcv or changed(o["adj_close"], p["a"])):
+            continue
+        out["updated"] += 1
+        if d < hist:
+            out["hist_ohlcv_changed" if ohlcv else "hist_adj_only_changed"] += 1
+            if ohlcv and len(out["sample"]) < 5:
+                out["sample"].append({"d": d, "kind": "update",
+                                      "old": {j: o[k] for k, j in keys} | {"a": o["adj_close"]},
+                                      "new": {j: p[j] for _, j in keys} | {"a": p["a"]}})
+    if full and sent:
+        lo, hi = min(sent), max(sent)
+        for d, o in sorted(have.items()):
+            if lo <= d <= hi and d not in sent:
+                out["deleted"] += 1
+                if d < hist:
+                    out["hist_ohlcv_changed"] += 1
+                    if len(out["sample"]) < 5:
+                        out["sample"].append({"d": d, "kind": "delete", "old": {k: o[k] for k in o}, "new": None})
+    out["sample"] = out["sample"] or None
+    return out
+
+
 def repair_ohlc(row: dict) -> list[dict]:
     """Rule 'ohlc_bounds': a bar's high/low must bracket open and close. Yahoo
     occasionally sends a low above the open (UA, HUBB 2021-05-05). Widen high/low to
@@ -267,7 +311,8 @@ def main() -> int:
     src = call(s, "GET", "/rest/v1/data_sources", params={"code": f"eq.{SOURCE}", "select": "source_id"}).json()[0]["source_id"]
     fund_id = call(s, "GET", "/rest/v1/funds", params={"ticker": f"eq.{FUND}", "select": "fund_id"}).json()[0]["fund_id"]
     maps = {m["security_id"]: m for m in get_all(s, "/rest/v1/security_price_map", {
-        "select": "security_id,status,price_series(symbol,last_date)", "source_id": f"eq.{src}"})}
+        "select": "security_id,status,price_series(symbol,last_date)", "source_id": f"eq.{src}",
+        "order": "security_id"})}
 
     calendar = {p["d"] for p in fetch("IVV", a.start, a.end)[1]}   # NYSE sessions, via the ETF itself
     done: dict[str, int | None] = {}  # symbol -> series_id loaded this run (None = no data)
@@ -281,10 +326,24 @@ def main() -> int:
             return -1
         fixes = [f for p in prices for f in p.get("fixes", [])]
         payload = [{k: v for k, v in p.items() if k != "fixes"} for p in prices]
+        existing = get_all(s, "/rest/v1/daily_prices", {
+            "select": "trade_date,open,high,low,close,adj_close,volume,price_series!inner(symbol,source_id)",
+            "price_series.symbol": f"eq.{symbol}", "price_series.source_id": f"eq.{src}",
+            "trade_date": f"gte.{min(p['d'] for p in payload)}", "order": "trade_date"}) \
+            if payload else []
+        existing = [{k: v for k, v in r.items() if k != "price_series"} for r in existing]
+        change = diff_rows(existing, payload, full, dt.date.today())
         series_id = call(s, "POST", "/rest/v1/rpc/ingest_price_series", json={
             "p_source": SOURCE, "p_symbol": symbol, "p_currency": meta["currency"],
             "p_exchange": meta["exchange"], "p_full": full,
             "p_prices": payload, "p_actions": actions}).json()
+        # trace every load: counts and a sample of changed historical rows (price_load_log)
+        call(s, "POST", "/rest/v1/price_load_log",
+             json={"series_id": series_id, "mode": "full" if full else "incremental"} | change,
+             headers={"Prefer": "return=minimal"})
+        if change["hist_ohlcv_changed"]:
+            print(f"  {symbol}: {change['hist_ohlcv_changed']} historical bar(s) changed, e.g. {change['sample'][0]}",
+                  flush=True)
         if fixes:   # record what the vendor sent; existing rows are left as they are
             call(s, "POST", "/rest/v1/price_corrections", params={"on_conflict": "series_id,trade_date,field"},
                  json=[f | {"series_id": series_id} for f in fixes],
@@ -306,10 +365,12 @@ def main() -> int:
         meta, prices, actions = got
         have = {r["trade_date"]: r for r in get_all(s, "/rest/v1/daily_prices", {
             "select": "trade_date,close,adj_close,series_id,price_series!inner(symbol)",
-            "price_series.symbol": f"eq.{symbol}", "trade_date": f"gte.{since}"})}
+            "price_series.symbol": f"eq.{symbol}", "price_series.source_id": f"eq.{src}",
+            "trade_date": f"gte.{since}", "order": "trade_date"})}
         old_actions = {(r["ex_date"], r["action_type"]) for r in get_all(s, "/rest/v1/corporate_actions", {
             "select": "ex_date,action_type,price_series!inner(symbol)",
-            "price_series.symbol": f"eq.{symbol}", "ex_date": f"gte.{since}"})}
+            "price_series.symbol": f"eq.{symbol}", "price_series.source_id": f"eq.{src}",
+            "ex_date": f"gte.{since}", "order": "ex_date,action_type"})}
         rebased = any(p["d"] in have and (have[p["d"]]["close"] != p["c"] or changed(have[p["d"]]["adj_close"], p["a"]))
                       for p in prices)
         new_act = any((x["d"], x["t"]) not in old_actions for x in actions)
