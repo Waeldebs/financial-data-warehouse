@@ -4,6 +4,9 @@ import { Card, Chart, DataTable, Kpi, PageSkeleton, ErrorBox } from '../componen
 import { SecurityPicker } from './Stock.tsx';
 
 const KINDS = ['earnings', 'annual', 'quarterly', 'leadership', 'deal', 'capital', 'risk', 'vote', 'disclosure', 'other'];
+// FNSPID headlines carry a date only (stored at 00:00 UTC): show the date, not a fake 20:00 ET time.
+const dateOnly = (ts: string) => /T00:00(:00(\.0+)?)?(Z|\+00(:?00)?)$/.test(ts);
+const pubTime = (ts: string | null) => (ts && dateOnly(ts) ? new Date(ts).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' }) + ' (date only)' : time(ts));
 const time = (ts: string | null) => (ts ? new Date(ts).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + ' ET' : '—');
 
 export function KindTag({ kind }: { kind: string }) {
@@ -47,8 +50,9 @@ export function EventList({ rows, headlines = [], headlinesError, csvName, showT
       {rows.length ? <DataTable rows={shown} cols={cols as any} csvName={csvName} maxHeight={maxHeight} /> : <div className="empty">No SEC filings in this period.</div>}
       {headlines.length > 0 ? (
         <div style={{ marginTop: 12 }}>
+          <div className="dim" style={{ fontSize: 11, marginBottom: 4 }}>{headlines.length} company headlines (one row per article and company, so an article tagged to two companies counts twice)</div>
           <DataTable rows={headlines} csvName={`${csvName}_headlines`} maxHeight={320} cols={[
-            { key: 'published_at', label: 'Published (ET)', render: (r: any) => time(r.published_at), csv: (r: any) => r.published_at },
+            { key: 'published_at', label: 'Published (ET)', render: (r: any) => pubTime(r.published_at), csv: (r: any) => r.published_at },
             ...(showTicker ? [{ key: 'ticker', label: 'Ticker' }] : []),
             { key: 'headline', label: 'Headline', render: (r: any) => (r.url ? <a href={r.url} target="_blank" rel="noreferrer" title={r.headline}>{r.headline}</a> : r.headline) },
             { key: 'publisher', label: 'Publisher' },
