@@ -108,7 +108,7 @@ def upsert_changed(s, table: str, rows: list[dict], existing: list[dict | None],
 def changed_prices(s, sym: str, prices: list[dict]) -> list[str]:
     """Dates whose bar differs from the stored one by the RPC's own rule (new, or any field
     changed; adj_close within 1e-5 relative counts as unchanged)."""
-    ids = get_all(s, "/rest/v1/price_series", {"select": "series_id", "symbol": f"eq.{sym}"})
+    ids = get_all(s, "/rest/v1/price_series", {"select": "series_id", "symbol": f"eq.{sym}", "order": "series_id"})
     if not ids:
         return [p["d"] for p in prices]
     stored = {r["trade_date"]: r for r in get_all(
@@ -163,7 +163,7 @@ def main() -> int:
         return check(s)
 
     contracts = es_contracts(a.start.year - 1, a.end.year + 2)
-    have = {r["contract_code"]: r for r in get_all(s, "/rest/v1/futures_contracts", {"select": "*"})}
+    have = {r["contract_code"]: r for r in get_all(s, "/rest/v1/futures_contracts", {"select": "*", "order": "contract_code"})}
     n = upsert_changed(s, "futures_contracts", contracts, [have.get(c["contract_code"]) for c in contracts],
                        a.dry_run)
     print(f"futures_contracts {len(contracts)} rows  {'would write' if a.dry_run else 'written'} {n}")
@@ -195,10 +195,11 @@ def main() -> int:
         if full:
             # p_full deletes and re-inserts every corporate action; only needed when Yahoo
             # removed one. Otherwise an upsert of the whole history rewrites nothing.
-            ids = get_all(s, "/rest/v1/price_series", {"select": "series_id", "symbol": f"eq.{sym}"})
+            ids = get_all(s, "/rest/v1/price_series", {"select": "series_id", "symbol": f"eq.{sym}", "order": "series_id"})
             stored = {(r["ex_date"], r["action_type"]) for r in get_all(
                 s, "/rest/v1/corporate_actions",
-                {"select": "ex_date,action_type", "series_id": f"eq.{ids[0]['series_id']}"})} if ids else set()
+                {"select": "ex_date,action_type", "series_id": f"eq.{ids[0]['series_id']}",
+                 "order": "ex_date,action_type"})} if ids else set()
             full = not stored or bool(stored - {(x["d"], x["t"]) for x in actions})
             if full and stored:
                 stale_writes.append(f"{sym} corporate actions replaced (Yahoo removed one)")
