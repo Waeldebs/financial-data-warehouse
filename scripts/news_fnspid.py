@@ -191,9 +191,9 @@ def main():
                  for l in get_all(s, "/rest/v1/news_article_securities", {"select": "article_id,security_id",
                                                                          "order": "article_id,security_id"})
                  if l["article_id"] in want and l["security_id"] not in want[l["article_id"]]]
-        for aid, sid in stale:
-            call(s, "DELETE", "/rest/v1/news_article_securities",
-                 params={"article_id": f"eq.{aid}", "security_id": f"eq.{sid}"})
+        for i in range(0, len(stale), 100):  # batched: or=(and(...),and(...))
+            cond = ",".join(f"and(article_id.eq.{a},security_id.eq.{b})" for a, b in stale[i:i + 100])
+            call(s, "DELETE", "/rest/v1/news_article_securities", params={"or": f"({cond})"})
         print(f"pruned {len(stale):,} links no longer selected")
 
     ins_a = ins_l = 0

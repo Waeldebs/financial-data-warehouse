@@ -36,3 +36,12 @@ re-run of the same command inserts and deletes nothing.
 ## Size
 
 About 520 bytes per article including its links and indexes (measured on 112k articles).
+
+## Loaded (2026-12-14)
+
+- 215,619 articles, 234,888 security links, published 2019-01-01 .. 2023-12-31, `--per-day 1`.
+  news tables 105 MB; database 434 MiB of the 500 MB free tier.
+- Re-run of the same command: inserted 0 articles, 0 links, pruned 0.
+- Full extracted 2019-2023 rows (all tickers, no cap; 3.25M rows) archived in Storage bucket
+  `raw` at `news/fnspid/fnspid_{benzinga,nasdaq}_{year}.tsv.gz` (154 MB), so a larger load
+  needs no re-download.
