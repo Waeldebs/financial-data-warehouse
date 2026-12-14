@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { moments, rolling, riskReport } from '../src/risk.ts';
 import { Writer, Reader } from '../src/codec.ts';
 import { fixture } from './fixture.ts';
+import { classify, filingTitle, filingUrl } from '../src/events.ts';
 
 const close = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
 
@@ -65,4 +66,20 @@ test('core is deterministic: two derives give identical panels (idempotent)', ()
   assert.deepEqual([...a.indexRet], [...b.indexRet]);
   assert.deepEqual(a.changes, b.changes);
   assert.deepEqual([...a.instrumentLines], [...b.instrumentLines]);
+});
+
+test('events: 8-K items classify into event kinds; exhibits never decide', () => {
+  assert.equal(classify({ form: '8-K', items: ['2.02', '9.01'] }), 'earnings');
+  assert.equal(classify({ form: '8-K', items: ['9.01', '5.02'] }), 'leadership');
+  assert.equal(classify({ form: '8-K/A', items: ['4.02'] }), 'risk');
+  assert.equal(classify({ form: '10-K/A', items: null }), 'annual');
+  assert.equal(classify({ form: '8-K', items: ['9.01'] }), 'other');
+  assert.equal(filingTitle({ form: '8-K', items: ['2.02', '9.01'] }), '8-K: Results of operations');
+  assert.equal(filingUrl({ cik: 320193, accession_no: '0000320193-24-000123', primary_doc: 'a.htm' }), 'https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/a.htm');
+});
+
+test('events: duplicate accession rows are indexed once per company', () => {
+  const w = fixture();
+  assert.equal(w.filingsByCo.get(2)!.length, 1);
+  assert.equal(w.filingsBySession.get('2024-01-04')!.length, 2);
 });

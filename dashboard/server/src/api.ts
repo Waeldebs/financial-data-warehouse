@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import { WarehouseCore as Warehouse, EQUITY } from './core.ts';
+import { classify, filingTitle, filingUrl, KINDS, KIND_LABEL, Filing } from './events.ts';
 import { riskReport, rolling, moments, Bench, ANN } from './risk.ts';
 import { get, getAll, getPage, count, rpc, Row } from './rest.ts';
 
@@ -29,6 +30,12 @@ export function api(w: Warehouse) {
 
   r.get('/status', (_req, res) => res.json({ status: w.status, progress: w.progress, error: w.error, loadedAt: w.loadedAt }));
   r.use(ready);
+  // An unknown sector is a client error (400), never a 500 or a silent empty result.
+  r.use((req: Request, res: Response, next: () => void) => {
+    const sec = qs(req, 'sector');
+    if (sec && !w.sectors.includes(sec)) return res.status(400).json({ error: `unknown sector "${sec}"`, sectors: w.sectors });
+    next();
+  });
 
   const range = (req: Request) => {
     const a = w.snap(qs(req, 'start') ?? w.dates[0]), b = w.snap(qs(req, 'end'));
@@ -172,7 +179,7 @@ export function api(w: Warehouse) {
   });
 
   // ---------- Daily brief: what changed versus the previous IVV session ----------
-  r.get('/daily', (req, res) => {
+  r.get('/daily', async (req, res) => {
     const asked = w.snap(qs(req, 'date')), t = Math.max(1, asked), tp = t - 1;
     const c0 = w.calSnap(w.dates[tp]), c1 = w.calSnap(w.dates[t]);
     const h = w.days[t], hp = w.days[tp];
@@ -201,6 +208,13 @@ export function api(w: Warehouse) {
       sectors: w.sectors.filter(s => s !== 'Other' && s !== 'Unknown').map(s => ({ sector: s, ret: r6(w.sectorRet.get(s)![t]), weight: r6(w.sectorWeights.get(s)![t]), weightChange: r6(w.sectorWeights.get(s)![t] - w.sectorWeights.get(s)![tp]) })),
       rows, entered: (ev?.added ?? []).map(name), left: (ev?.removed ?? []).map(name), idChanges: (ev?.idChanges ?? []).map(x => ({ from: name(x.from), to: name(x.to) })),
       sessions: w.dates.slice(Math.max(0, t - 30), Math.min(w.dates.length, t + 31)),
+      events: (() => {
+        const byCo = new Map(rows.map(r => [w.canon(r.security_id), r]));
+        return (w.filingsBySession.get(w.dates[t]) ?? []).filter(f => byCo.has(w.canon(f.security_id)))
+          .map(f => { const r = byCo.get(w.canon(f.security_id))!; return { ...evRow(f), ret: r.ret, contribution: r.contribution, weight: r.weight }; })
+          .sort((a, b) => Math.abs(b.ret ?? 0) * (b.weight ?? 0) - Math.abs(a.ret ?? 0) * (a.weight ?? 0));
+      })(),
+      headlines: await headlines(null, w.dates[t], w.dates[t], 300),
     });
   });
 
@@ -273,6 +287,67 @@ export function api(w: Warehouse) {
     const bench = B[key] ?? B.index;
     const win = Math.max(10, Math.min(252, Number(qs(req, 'window')) || 63));
     res.json({ ...riskReport(w, bench, t0, t1, { top: 60, window: win }), benches: Object.values(B).map(b => ({ key: b.key, label: b.label })) });
+  });
+
+  // ---------------- Company events: SEC filings + headlines ----------------
+  const EVENTS_NOTE = 'SEC EDGAR filings (8-K, 10-K, 10-Q, 20-F, 6-K and amendments) for S&P 500 companies since 2019, from view sec_filings_by_security. "Session" = first IVV session a filing can affect (16:00 ET cut-off). Headlines come from view news_by_security when loaded.';
+  const evRow = (f: Filing) => {
+    const co = w.canon(f.security_id);
+    return {
+      session: f.session_date, filed: f.filed_date, accepted: f.accepted_at, security_id: co, ticker: w.ticker(co), name: w.latestAttr.get(co)?.name ?? null,
+      sector: w.latestAttr.get(co)?.sector ?? null, form: f.form, items: f.items, kind: classify(f), title: filingTitle(f), url: filingUrl(f), accession: f.accession_no,
+    };
+  };
+  const headlines = async (sids: number[] | null, start: string, end: string, limit = 200) => {
+    const parts = [`select=security_id,article_id,published_at,headline,url,publisher,n_symbols,session_date`, `session_date=gte.${start}`, `session_date=lte.${end}`, `order=published_at.desc`, `limit=${limit}`];
+    if (sids) parts.push(`security_id=in.(${sids.join(',')})`);
+    try {
+      const rows = await get<any>(`news_by_security?${parts.join('&')}`);
+      return rows.map(r => ({ ...r, security_id: w.canon(r.security_id), ticker: w.ticker(r.security_id) }));
+    } catch { return []; }
+  };
+
+  r.get('/events', async (req, res) => {
+    const [t0, t1] = range(req);
+    const start = w.dates[t0], end = w.dates[t1];
+    const sid = qs(req, 'security_id') ? Number(qs(req, 'security_id')) : null;
+    const kinds = new Set((qs(req, 'kinds') ?? '').split(',').filter(Boolean));
+    const term = (qs(req, 'q') ?? '').trim().toUpperCase();
+    const sector = qs(req, 'sector');
+    const src = sid != null ? (w.filingsByCo.get(w.canon(sid)) ?? []) : [...w.filingsByCo.values()].flat();
+    const inRange = src.filter(f => (f.session_date ?? f.filed_date) >= start && (f.session_date ?? f.filed_date) <= end).map(evRow)
+      .filter(e => !sector || e.sector === sector);
+    const byKind: Record<string, number> = Object.fromEntries(KINDS.map(k => [k, 0]));
+    for (const e of inRange) byKind[e.kind]++;
+    let rows = inRange.filter(e => (!kinds.size || kinds.has(e.kind)) && (!term || e.ticker.toUpperCase().includes(term) || (e.name ?? '').toUpperCase().includes(term) || e.title.toUpperCase().includes(term)));
+    rows.sort((a, b) => (b.accepted ?? b.filed).localeCompare(a.accepted ?? a.filed));
+    // monthly counts per kind (for the timeline chart)
+    const months = new Map<string, Record<string, number>>();
+    for (const e of rows) { const m = (e.session ?? e.filed).slice(0, 7); let o = months.get(m); if (!o) months.set(m, o = {}); o[e.kind] = (o[e.kind] ?? 0) + 1; }
+    const total = rows.length, limit = Math.min(5000, Number(qs(req, 'limit')) || 2000);
+    const news = await headlines(sid != null ? w.group(sid) : null, start, end, sid != null ? 500 : 200);
+    res.json({
+      start, end, total, truncated: total > limit, rows: rows.slice(0, limit), byKind, kinds: KINDS.map(k => ({ key: k, label: KIND_LABEL[k] })),
+      monthly: [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, c]) => ({ month, ...c })),
+      headlines: news, note: EVENTS_NOTE,
+    });
+  });
+
+  r.get('/events/coverage', async (_req, res) => {
+    const D = w.dates.length - 1, h = w.days[D];
+    const cons = new Set<number>();
+    for (let k = 0; k < h.sid.length; k++) if (w.securities.get(h.sid[k])?.asset_class === EQUITY && !w.instrumentLines.has(h.sid[k])) cons.add(w.canon(h.sid[k]));
+    const withF = [...cons].filter(c => (w.filingsByCo.get(c)?.length ?? 0) > 0);
+    const missing = [...cons].filter(c => !(w.filingsByCo.get(c)?.length)).map(c => ({ security_id: c, ticker: w.ticker(c), name: w.latestAttr.get(c)?.name ?? null }));
+    const years: Record<string, number> = {};
+    for (const fs of w.filingsByCo.values()) for (const f of fs) years[f.filed_date.slice(0, 4)] = (years[f.filed_date.slice(0, 4)] ?? 0) + 1;
+    const last = w.filings.reduce((m, f) => (f.filed_date > m ? f.filed_date : m), '');
+    let news: any = null;
+    try {
+      const [first, latest] = await Promise.all([get<any>('news_by_security?select=published_at&order=published_at.asc&limit=1'), get<any>('news_by_security?select=published_at&order=published_at.desc&limit=1')]);
+      news = { first: first[0]?.published_at ?? null, last: latest[0]?.published_at ?? null, rows: await count('news_by_security').catch(() => null) };
+    } catch { news = null; }
+    res.json({ constituents: cons.size, withFilings: withF.length, missing, filings: w.filings.length, companies: w.filingsByCo.size, lastFiled: last, years, news });
   });
 
   r.get('/composition', (req, res) => {
@@ -355,8 +430,9 @@ export function api(w: Warehouse) {
     res.json({
       security: s, latest: w.latestAttr.get(sid) ?? null, ticker: w.ticker(sid), attributes: attrs, tickerHistory: tickerHist,
       priceMap: pm, series, prices, actions, weights,
+      events: (w.filingsByCo.get(w.canon(sid)) ?? []).map(evRow), headlines: await headlines(w.group(sid), w.dates[0], w.dates[w.dates.length - 1], 1000),
       first_held: w.firstHeld.get(sid) ?? null, last_held: w.lastHeld.get(sid) ?? null,
-      notes: { weights: WEIGHT_NOTE, prices: pm?.status === 'verified' ? 'Yahoo Finance daily OHLCV (split-adjusted close; adj. close also dividend-adjusted).' : 'No verified Yahoo listing: only IVV-reported prices are available.' },
+      notes: { events: EVENTS_NOTE, weights: WEIGHT_NOTE, prices: pm?.status === 'verified' ? 'Yahoo Finance daily OHLCV (split-adjusted close; adj. close also dividend-adjusted).' : 'No verified Yahoo listing: only IVV-reported prices are available.' },
     });
   });
 

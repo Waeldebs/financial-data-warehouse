@@ -7,8 +7,10 @@ import { Warehouse, EQUITY } from '../src/warehouse.ts';
 const w = new Warehouse();
 await w.load({});
 const D = w.dates.length;
-const results: { check: string; ok: boolean; detail: string }[] = [];
+const results: { check: string; ok: boolean; warn?: boolean; detail: string }[] = [];
 const check = (name: string, bad: string[], total: number) => results.push({ check: name, ok: bad.length === 0, detail: bad.length ? `${bad.length}/${total} fail: ${bad.slice(0, 5).join('; ')}` : `${total} ok` });
+/** Flags rows for review without failing the run (source data we must not edit). */
+const flag = (name: string, rows: string[], total: number) => results.push({ check: name, ok: true, warn: rows.length > 0, detail: rows.length ? `${rows.length}/${total} flagged: ${rows.slice(0, 6).join('; ')}` : `${total} ok` });
 
 const sumW = [], eqN = [], dup = [], cov = [], ret = [], share = [];
 for (let t = 0; t < D; t++) {
@@ -56,10 +58,34 @@ check('futures: a row for every IVV session', missF, D);
 const dupF = fut.length - fd.size;
 check('futures: one row per date', dupF ? [`${dupF} duplicates`] : [], fut.length);
 
+// Yahoo OHLC sanity: low <= open, close <= high (flag only; source rows are not edited)
+const ohlcBad: string[] = [], bigMoves: string[] = []; let nOhlc = 0;
+for (const [id, p] of w.ohlcv) {
+  const sym = w.series.get(id)?.symbol ?? String(id);
+  for (let i = 0; i < p.d.length; i++) {
+    nOhlc++;
+    const lo = p.l[i], hi = p.h[i], o = p.o[i], c = p.c[i];
+    if ([lo, hi, o, c].every(Number.isFinite) && (lo > Math.min(o, c) + 1e-6 || hi < Math.max(o, c) - 1e-6 || lo > hi)) ohlcBad.push(`${sym} ${p.d[i]} O${o} H${hi} L${lo} C${c}`);
+    if (i > 0 && p.a[i - 1] > 0 && Math.abs(p.a[i] / p.a[i - 1] - 1) > 0.5) bigMoves.push(`${sym} ${p.d[i]} ${((p.a[i] / p.a[i - 1] - 1) * 100).toFixed(0)}%`);
+  }
+}
+flag('Yahoo OHLC: low <= open/close <= high', ohlcBad, nOhlc);
+flag('Yahoo adj. close: daily moves > 50% (review: real events or bad ticks)', bigMoves, nOhlc);
+
+// SEC filings: unique per (security, accession, cik), every constituent covered, sessions are IVV sessions
+const fk = new Set<string>(); let fdup = 0;
+for (const f of w.filings) { const k = `${f.security_id}|${f.accession_no}|${f.cik}`; if (fk.has(k)) fdup++; fk.add(k); }
+check('SEC filings: no duplicate (security, accession, cik)', fdup ? [`${fdup} duplicates`] : [], w.filings.length);
+const consNoF: string[] = [];
+for (let k = 0; k < h.sid.length; k++) { const sid = h.sid[k]; if (w.securities.get(sid)?.asset_class === EQUITY && !w.instrumentLines.has(sid) && !w.filingsByCo.get(w.canon(sid))?.length) consNoF.push(w.ticker(sid)); }
+check('SEC filings: every current constituent has filings', consNoF, h.sid.length);
+const sess = new Set(w.dates), badSess = w.filings.filter(f => f.session_date && !sess.has(f.session_date) && f.session_date <= w.dates[D - 1]).map(f => `${f.accession_no} ${f.session_date}`);
+flag('SEC filings: session_date is an IVV session', badSess, w.filings.length);
+
 // idempotence: deriving again gives identical panels
 const before = JSON.stringify([[...w.indexRet], w.changes, [...w.instrumentLines]]);
 w.derive();
 check('derive() is idempotent', JSON.stringify([[...w.indexRet], w.changes, [...w.instrumentLines]]) === before ? [] : ['panels changed'], 1);
 
-console.table(results.map(r => ({ ok: r.ok ? 'PASS' : 'FAIL', check: r.check, detail: r.detail })));
+console.table(results.map(r => ({ ok: !r.ok ? 'FAIL' : r.warn ? 'WARN' : 'PASS', check: r.check, detail: r.detail })));
 process.exit(results.every(r => r.ok) ? 0 : 1);

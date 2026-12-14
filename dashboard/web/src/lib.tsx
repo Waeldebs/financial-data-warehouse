@@ -61,7 +61,7 @@ export const fmt = {
 export const cls = (x: number | null | undefined) => (x == null || !Number.isFinite(x) || x === 0 ? '' : x > 0 ? 'up' : 'down');
 
 // ---------------- Global state (synchronised with the URL hash) ----------------
-export type Page = 'overview' | 'daily' | 'futures' | 'risk' | 'composition' | 'sectors' | 'stock' | 'quality' | 'raw';
+export type Page = 'overview' | 'daily' | 'events' | 'futures' | 'risk' | 'composition' | 'sectors' | 'stock' | 'quality' | 'raw';
 export interface AppState {
   page: Page; start: string; end: string; date: string; sector: string | null; sid: number | null; compare: number[]; dateB: string | null; table: string | null;
 }
@@ -76,9 +76,9 @@ function parseHash(meta: Meta): AppState {
   const p = new URLSearchParams(qstr ?? '');
   const lastYear = meta.dates.find(d => d >= shiftYears(meta.last, -1)) ?? meta.first;
   return {
-    page: (['overview', 'daily', 'futures', 'risk', 'composition', 'sectors', 'stock', 'quality', 'raw'].includes(page) ? page : 'overview') as Page,
+    page: (['overview', 'daily', 'events', 'futures', 'risk', 'composition', 'sectors', 'stock', 'quality', 'raw'].includes(page) ? page : 'overview') as Page,
     ...(() => { const a = p.get('start') ?? lastYear, b = p.get('end') ?? meta.last; return a > b ? { start: b, end: a } : { start: a, end: b }; })(), date: p.get('date') ?? meta.last,
-    sector: p.get('sector'), sid: p.get('sid') ? Number(p.get('sid')) : null,
+    sector: p.get('sector') && meta.sectors.includes(p.get('sector')!) ? p.get('sector') : null, sid: p.get('sid') ? Number(p.get('sid')) : null,
     compare: (p.get('compare') ?? '').split(',').filter(Boolean).map(Number), dateB: p.get('dateB'), table: p.get('table'),
   };
 }
@@ -173,3 +173,12 @@ export function toast(msg: string) {
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 3500);
 }
+
+/** Event-kind colours: fixed categorical order, minor kinds in neutral grey. */
+const KIND_IDX: Record<string, number> = { earnings: 0, deal: 1, annual: 2, quarterly: 3, leadership: 4, vote: 5, capital: 6, risk: 7 };
+export function kindColor(kind: string, theme: 'dark' | 'light') {
+  const i = KIND_IDX[kind];
+  if (i != null) return seriesColor(i, theme);
+  return kind === 'disclosure' ? (theme === 'dark' ? '#8b949e' : '#8a929c') : (theme === 'dark' ? '#5b636d' : '#b4bac2');
+}
+export const KIND_SHORT: Record<string, string> = { earnings: 'Earnings', annual: '10-K', quarterly: '10-Q', leadership: 'Leadership', deal: 'M&A / deal', capital: 'Capital', risk: 'Red flag', vote: 'Vote', disclosure: 'Reg FD / other', other: 'Other' };

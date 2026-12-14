@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useApi, useApp, q, fmt, cls, sectorColor, seriesColor, themeInk } from '../lib.tsx';
+import { useApi, useApp, q, fmt, cls, sectorColor, seriesColor, themeInk, kindColor, KIND_SHORT } from '../lib.tsx';
+import { EventList } from './Events.tsx';
 import { Card, Chart, DataTable, Loading, ErrorBox, ProxyBadge, Icon } from '../components.tsx';
 import { perfLines } from '../charts.ts';
 
@@ -69,20 +70,34 @@ export function Stock() {
     const vols = p.v.map((v: number, i: number) => ({ value: v, itemStyle: { color: p.c[i] >= p.o[i] ? (theme === 'dark' ? 'rgba(63,191,106,.45)' : 'rgba(15,122,42,.4)') : (theme === 'dark' ? 'rgba(235,91,92,.45)' : 'rgba(200,48,47,.4)') } }));
     const divs = (d.actions as any[]).filter(a => a.action_type === 'dividend' && p.d.includes(a.ex_date));
     const splits = (d.actions as any[]).filter(a => a.action_type === 'split');
+    // SEC filings on the session they can affect; one marker row per event kind under the lows
+    const evBy = new Map<string, any[]>();
+    for (const e of (d.events ?? []) as any[]) { const k = e.session ?? e.filed; if (!evBy.has(k)) evBy.set(k, []); evBy.get(k)!.push(e); }
+    const evKinds = ['earnings', 'annual', 'quarterly', 'leadership', 'deal', 'capital', 'risk'];
+    const lowAt = (dd: string) => { const i = p.d.indexOf(dd); return i < 0 ? null : p.l[i] * f(i); };
+    // stack same-day markers just under the candle's low
+    const slot = new Map<string, number>(), pos = new Map<any, number>();
+    for (const e of ((d.events ?? []) as any[]).filter(e => evKinds.includes(e.kind) && e.session && p.d.includes(e.session)).sort((a, b) => evKinds.indexOf(a.kind) - evKinds.indexOf(b.kind))) {
+      const j = slot.get(e.session) ?? 0; slot.set(e.session, j + 1); pos.set(e, (lowAt(e.session) ?? 0) * (0.985 - 0.014 * j));
+    }
+    const evSeries = evKinds.map(k => ({
+      name: KIND_SHORT[k], type: 'scatter', symbol: 'triangle', symbolSize: 8, color: kindColor(k, theme), z: 5,
+      data: [...pos].filter(([e]) => e.kind === k).map(([e, y]) => [e.session, y]),
+    })).filter(x => x.data.length);
     return {
       animation: false,
       tooltip: {
         trigger: 'axis', axisPointer: { type: 'cross', link: [{ xAxisIndex: 'all' }] }, confine: true,
         formatter: (ps: any[]) => {
           const i = ps[0]?.dataIndex; if (i == null) return '';
-          return `<b>${p.d[i]}</b>${adj ? ' · adjusted' : ''}<br/>O ${fmt.px(p.o[i] * f(i))} H ${fmt.px(p.h[i] * f(i))}<br/>L ${fmt.px(p.l[i] * f(i))} C <b>${fmt.px(p.c[i] * f(i))}</b><br/>Adj. close ${fmt.px(p.a[i])}<br/>Volume ${fmt.big(p.v[i])}`;
+          return `<b>${p.d[i]}</b>${adj ? ' · adjusted' : ''}<br/>O ${fmt.px(p.o[i] * f(i))} H ${fmt.px(p.h[i] * f(i))}<br/>L ${fmt.px(p.l[i] * f(i))} C <b>${fmt.px(p.c[i] * f(i))}</b><br/>Adj. close ${fmt.px(p.a[i])}<br/>Volume ${fmt.big(p.v[i])}` + (evBy.get(p.d[i]) ?? []).map((e: any) => `<br/><span style="color:${kindColor(e.kind, theme)}">▲</span> ${e.title.length > 60 ? e.title.slice(0, 60) + '…' : e.title}`).join('');
         },
       },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
-      grid: [{ left: 60, right: 16, top: 12, height: '62%' }, { left: 60, right: 16, top: '76%', bottom: 56 }],
+      grid: [{ left: 60, right: 16, top: 12, height: '60%' }, { left: 60, right: 16, top: '74%', bottom: 76 }],
       xAxis: [{ type: 'category', data: p.d, boundaryGap: true, axisLabel: { show: false } }, { type: 'category', gridIndex: 1, data: p.d, boundaryGap: true }],
       yAxis: [{ type: 'value', scale: true, axisLabel: { formatter: (v: number) => v.toFixed(0) } }, { type: 'value', gridIndex: 1, axisLabel: { formatter: (v: number) => fmt.big(v) }, splitNumber: 2 }],
-      dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], startValue: i0, endValue: i1 }, { type: 'slider', xAxisIndex: [0, 1], startValue: i0, endValue: i1 }],
+      dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], startValue: i0, endValue: i1 }, { type: 'slider', xAxisIndex: [0, 1], startValue: i0, endValue: i1, bottom: 30 }],
       series: [
         kind === 'candle'
           ? { name: 'OHLC', type: 'candlestick', data: candles, itemStyle: { color: t.up, color0: t.down, borderColor: t.up, borderColor0: t.down }, barMaxWidth: 8,
@@ -90,7 +105,9 @@ export function Stock() {
           : { name: adj ? 'Adj. close' : 'Close', type: 'line', data: closes, showSymbol: false, color: seriesColor(0, theme), lineStyle: { width: 1.6 }, sampling: 'lttb' },
         { name: 'Volume', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: vols, barMaxWidth: 6 },
         { name: 'Dividends', type: 'scatter', symbol: 'diamond', symbolSize: 7, color: '#00a888', data: divs.map(a => [a.ex_date, p.l[p.d.indexOf(a.ex_date)] * f(p.d.indexOf(a.ex_date)) * 0.97]), tooltip: { show: false } },
+        ...evSeries,
       ],
+      legend: evSeries.length ? { type: 'plain', bottom: 4, left: 60, itemWidth: 10, itemHeight: 8, textStyle: { fontSize: 10 }, data: evSeries.map(x => x.name) } : undefined,
     };
 
   }, [d, adj, kind, theme, s.start, s.end]);
@@ -146,7 +163,7 @@ export function Stock() {
         <span style={{ flex: 1 }} />
         <ProxyBadge />
       </div>
-      {st.loading && !d ? <div className="c12"><Loading /></div> : st.error ? <div className="c12"><ErrorBox error={st.error} /></div> : d && (<>
+      {st.loading && !d ? <div className="c12"><Loading /></div> : st.error ? <div className="c12">{/unknown security/i.test(st.error) ? <div className="empty">No security with id {s.sid} in the warehouse. Search for a ticker, name or ISIN above.</div> : <ErrorBox error={st.error} />}</div> : d && (<>
         <div className="c12 title-line">
           <h2>{d.ticker}</h2>
           <span style={{ fontSize: 15 }}>{d.latest?.name}</span>
@@ -165,13 +182,17 @@ export function Stock() {
           <Card className="c5" title="Comparison · IVV weight"><Chart option={cmpW} height={340} /></Card>
         </>)}
 
-        <Card className="c12" title="Price" sub={p ? `${d.series.symbol} · ${d.series.exchange} · ${d.series.currency} · S = split, X = spin-off/unverified ratio, ◆ = dividend` : ''}
+        <Card className="c12" title="Price" sub={p ? `${d.series.symbol} · ${d.series.exchange} · ${d.series.currency} · S = split, X = spin-off/unverified ratio, ◆ = dividend, ▲ = SEC filing (hover for details)` : ''}
           tools={p && <>
             <div className="seg"><button className={kind === 'candle' ? 'on' : ''} onClick={() => setKind('candle')}>Candles</button><button className={kind === 'line' ? 'on' : ''} onClick={() => setKind('line')}>Line</button></div>
             <div className="seg"><button className={!adj ? 'on' : ''} onClick={() => setAdj(false)}>Price</button><button className={adj ? 'on' : ''} onClick={() => setAdj(true)}>Adjusted</button></div>
           </>}
           note={d.notes.prices}>
           {p ? <Chart option={priceOpt} height={480} group="stock" /> : <div className="empty">No verified Yahoo Finance listing for this security{d.priceMap?.reason ? ` (${d.priceMap.reason})` : ''}. IVV-reported prices are shown in the weight history tooltip.</div>}
+        </Card>
+
+        <Card className="c12" title="Events & filings" sub={`SEC EDGAR filings${(d.headlines ?? []).length ? ' and news headlines' : ''} · ${s.start} → ${s.end}`} note={d.notes?.events}>
+          <EventList rows={((d.events ?? []) as any[]).filter(e => (e.session ?? e.filed) >= s.start && (e.session ?? e.filed) <= s.end)} headlines={((d.headlines ?? []) as any[]).filter(h => (h.session_date ?? '') >= s.start && (h.session_date ?? '') <= s.end)} csvName={`${d.ticker}_events`} showTicker={false} />
         </Card>
 
         <Card className="c8" title="IVV weight history" sub={`held ${d.first_held ?? '—'} → ${d.last_held ?? '—'} · ${d.weights.length} sessions`} note={d.notes.weights}>

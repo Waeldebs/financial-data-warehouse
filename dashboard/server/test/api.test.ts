@@ -57,3 +57,17 @@ test('risk: every benchmark answers; index shares sum to 1', async () => {
 test('responses are idempotent: same request, same body', async () => {
   for (const p of ['/api/daily?date=2024-01-04', '/api/risk?bench=index', '/api/overview']) assert.deepEqual(await get(p), await get(p));
 });
+
+test('unknown sector is a 400, not a 500', async () => {
+  const r = await fetch(base + '/api/weights/top?sector=Nonsense');
+  assert.equal(r.status, 400);
+});
+
+test('events: filters by company and kind; daily lists the session filings with returns', async () => {
+  const e = await get('/api/events?start=2024-01-02&end=2024-01-05&security_id=1');
+  assert.equal(e.total, 2); assert.equal(e.byKind.earnings, 1); assert.equal(e.byKind.quarterly, 1);
+  const k = await get('/api/events?start=2024-01-02&end=2024-01-05&kinds=leadership');
+  assert.deepEqual(k.rows.map((r: any) => r.ticker), ['BBB']);
+  const d = await get('/api/daily?date=2024-01-04');
+  assert.equal(d.events.length, 2); assert.ok(d.events.every((x: any) => x.ret != null));
+});

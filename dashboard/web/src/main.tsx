@@ -6,6 +6,7 @@ import { Icon } from './components.tsx';
 import { Overview } from './pages/Overview.tsx';
 import { Daily } from './pages/Daily.tsx';
 import { Futures } from './pages/Futures.tsx';
+import { Events } from './pages/Events.tsx';
 import { Risk } from './pages/Risk.tsx';
 import { Composition } from './pages/Composition.tsx';
 import { Sectors } from './pages/Sectors.tsx';
@@ -16,6 +17,7 @@ import { Raw } from './pages/Raw.tsx';
 const NAV: [Page, string, string][] = [
   ['overview', 'S&P 500 Overview', 'overview'],
   ['daily', 'Daily Brief', 'daily'],
+  ['events', 'News & Events', 'events'],
   ['futures', 'S&P 500 Futures', 'futures'],
   ['risk', 'Risk & Covariance', 'risk'],
   ['composition', 'Historical Composition', 'composition'],
@@ -31,7 +33,7 @@ function Shell() {
   const [mobileNav, setMobileNav] = useState(false);
   useEffect(() => { try { localStorage.setItem('nav', collapsed ? 'c' : 'o'); } catch { /* storage unavailable */ } }, [collapsed]);
   useEffect(() => setMobileNav(false), [s.page]);
-  const Page = { overview: Overview, daily: Daily, futures: Futures, risk: Risk, composition: Composition, sectors: Sectors, stock: Stock, quality: Quality, raw: Raw }[s.page];
+  const Page = { overview: Overview, daily: Daily, events: Events, futures: Futures, risk: Risk, composition: Composition, sectors: Sectors, stock: Stock, quality: Quality, raw: Raw }[s.page];
   return (
     <div className="app">
       {mobileNav && <div className="scrim" onClick={() => setMobileNav(false)} />}

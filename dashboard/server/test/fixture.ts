@@ -27,6 +27,10 @@ export function fixture() {
   }));
   const fut = (d: string, p: number, s: number): FuturesRow => ({ trade_date: d, price_1m: p, method: 'front_carry_adjusted', front_contract: 'ESH24', final_settlement: '2024-03-15', tau_days: 70, front_price: p, spx_close: s, fair_value_1m: p, rate: 0.05, dividend_yield: 0.015, carry: 0.035, implied_carry: 0.035, irx_discount_pct: 5, market_carry: 0.035 });
   w.futures = [fut('2024-01-02', 4800, 4790), fut('2024-01-03', 4848, 4838), fut('2024-01-04', 4799.5, 4790), fut('2024-01-05', 4823.5, 4814)];
+  const fil = (sid: number, acc: string, form: string, items: string[] | null, filed: string, session: string | null) =>
+    ({ security_id: sid, accession_no: acc, cik: 1000 + sid, form, filed_date: filed, accepted_at: `${filed}T21:05:00+00:00`, report_date: filed, items, primary_doc: 'doc.htm', session_date: session });
+  w.filings = [fil(1, '0001-24-000001', '8-K', ['2.02', '9.01'], '2024-01-03', '2024-01-04'), fil(1, '0001-24-000002', '10-Q', null, '2024-01-04', '2024-01-05'),
+    fil(2, '0002-24-000001', '8-K', ['5.02'], '2024-01-03', '2024-01-04'), fil(2, '0002-24-000001', '8-K', ['5.02'], '2024-01-03', '2024-01-04')];
   w.derive();
   w.status = 'ready';
   return w;
