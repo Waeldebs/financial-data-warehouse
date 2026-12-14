@@ -17,6 +17,8 @@ sql() {
   done
   echo "== sp500_futures --check"
   python3 scripts/sp500_futures.py --check
+  echo "== sp500_futures --check-idempotent (dry run: a re-run must rewrite nothing settled)"
+  python3 scripts/sp500_futures.py --check-idempotent
 }
 
 dashboard() {

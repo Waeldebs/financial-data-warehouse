@@ -81,6 +81,50 @@ def es_contracts(first_year: int, last_year: int) -> list[dict]:
     return out
 
 
+def same(old: dict | None, new: dict) -> bool:
+    """True when every field of `new` equals the stored row (floats within 1e-9 relative)."""
+    if old is None:
+        return False
+    for k, v in new.items():
+        o = old.get(k)
+        if isinstance(v, float) and isinstance(o, (int, float)):
+            if abs(o - v) > 1e-9 * max(1.0, abs(v)):
+                return False
+        elif o != v:
+            return False
+    return True
+
+
+def upsert_changed(s, table: str, rows: list[dict], existing: list[dict | None], dry_run: bool) -> int:
+    """Upsert only new or changed rows, so re-runs write nothing (no rewrite, no bloat)."""
+    todo = [r for r, old in zip(rows, existing) if not same(old, r)]
+    for i in range(0, len(todo), 1000):
+        if not dry_run:
+            call(s, "POST", f"/rest/v1/{table}", json=todo[i:i + 1000],
+                 headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+    return len(todo)
+
+
+def changed_prices(s, sym: str, prices: list[dict]) -> list[str]:
+    """Dates whose bar differs from the stored one by the RPC's own rule (new, or any field
+    changed; adj_close within 1e-5 relative counts as unchanged)."""
+    ids = get_all(s, "/rest/v1/price_series", {"select": "series_id", "symbol": f"eq.{sym}"})
+    if not ids:
+        return [p["d"] for p in prices]
+    stored = {r["trade_date"]: r for r in get_all(
+        s, "/rest/v1/daily_prices",
+        {"select": "trade_date,open,high,low,close,adj_close,volume",
+         "series_id": f"eq.{ids[0]['series_id']}", "order": "trade_date"})}
+    out = []
+    for p in prices:
+        o = stored.get(p["d"])
+        if (o is None or (o["open"], o["high"], o["low"], o["close"], o["volume"]) != (p["o"], p["h"], p["l"], p["c"], p["v"])
+                or (o["adj_close"] is None) != (p["a"] is None)
+                or (p["a"] is not None and abs(o["adj_close"] - p["a"]) > 1e-5 * abs(o["adj_close"]))):
+            out.append(p["d"])
+    return out
+
+
 def check(s) -> int:
     rows = get_all(s, "/rest/v1/sp500_futures_1m", {"select": "*", "order": "trade_date"})
     print(f"rows {len(rows)}  {rows[0]['trade_date']} .. {rows[-1]['trade_date']}")
@@ -106,15 +150,24 @@ def main() -> int:
     ap.add_argument("--end", type=dt.date.fromisoformat, default=dt.date.today())
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--check-idempotent", action="store_true",
+                    help="dry run; exit 1 if a re-run would rewrite anything older than --settle days")
+    ap.add_argument("--settle", type=int, default=7, help="days Yahoo may still revise (default 7)")
     a = ap.parse_args()
+    if a.check_idempotent:
+        a.dry_run = True
+    cutoff = (a.end - dt.timedelta(a.settle)).isoformat()
+    stale_writes: list[str] = []
     s = session()
     if a.check:
         return check(s)
 
     contracts = es_contracts(a.start.year - 1, a.end.year + 2)
-    if not a.dry_run:
-        call(s, "POST", "/rest/v1/futures_contracts", json=contracts,
-             headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+    have = {r["contract_code"]: r for r in get_all(s, "/rest/v1/futures_contracts", {"select": "*"})}
+    n = upsert_changed(s, "futures_contracts", contracts, [have.get(c["contract_code"]) for c in contracts],
+                       a.dry_run)
+    print(f"futures_contracts {len(contracts)} rows  {'would write' if a.dry_run else 'written'} {n}")
+    stale_writes += ["futures_contracts"] * n
 
     # IVV needs a year of earlier distributions for the trailing dividend yield.
     jobs = [(sym, a.start - dt.timedelta(400) if sym == "IVV" else a.start, True) for sym in SPOT_SYMBOLS]
@@ -124,10 +177,13 @@ def main() -> int:
             print(f"{sym:10s} no data")
             continue
         rows = [{"symbol": sym, "trade_date": p["d"], "value": p["c"]} for p in got[1]]
-        if not a.dry_run:
-            call(s, "POST", "/rest/v1/daily_rates", json=rows,
-                 headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
-        print(f"{sym:10s} {len(rows):5d} rows {rows[0]['trade_date']}..{rows[-1]['trade_date']}")
+        have = {r["trade_date"]: r for r in get_all(s, "/rest/v1/daily_rates",
+                                                    {"select": "*", "symbol": f"eq.{sym}", "order": "trade_date"})}
+        n = upsert_changed(s, "daily_rates", rows, [have.get(r["trade_date"]) for r in rows], a.dry_run)
+        old = [r["trade_date"] for r in rows if not same(have.get(r["trade_date"]), r) and r["trade_date"] < cutoff]
+        stale_writes += [f"{sym} {d}" for d in old]
+        print(f"{sym:10s} {len(rows):5d} rows {rows[0]['trade_date']}..{rows[-1]['trade_date']}  "
+              f"{'would write' if a.dry_run else 'written'} {n}")
     jobs += [(c["yahoo_symbol"], a.start, False) for c in contracts
              if c["final_settlement"] >= a.end.isoformat()]
     for sym, start, full in jobs:
@@ -136,12 +192,32 @@ def main() -> int:
             print(f"{sym:10s} no data")
             continue
         meta, prices, actions = got
-        if not a.dry_run:
+        if full:
+            # p_full deletes and re-inserts every corporate action; only needed when Yahoo
+            # removed one. Otherwise an upsert of the whole history rewrites nothing.
+            ids = get_all(s, "/rest/v1/price_series", {"select": "series_id", "symbol": f"eq.{sym}"})
+            stored = {(r["ex_date"], r["action_type"]) for r in get_all(
+                s, "/rest/v1/corporate_actions",
+                {"select": "ex_date,action_type", "series_id": f"eq.{ids[0]['series_id']}"})} if ids else set()
+            full = not stored or bool(stored - {(x["d"], x["t"]) for x in actions})
+            if full and stored:
+                stale_writes.append(f"{sym} corporate actions replaced (Yahoo removed one)")
+        if a.dry_run:
+            diff = changed_prices(s, sym, prices)
+            stale_writes += [f"{sym} {d}" for d in diff if d < cutoff]
+            print(f"{sym:10s} would write {len(diff)} rows" + (f" (latest {diff[-1]})" if diff else ""))
+        else:
             call(s, "POST", "/rest/v1/rpc/ingest_price_series", json={
                 "p_source": SOURCE, "p_symbol": sym, "p_currency": meta["currency"],
                 "p_exchange": meta["exchange"], "p_full": full,
                 "p_prices": prices, "p_actions": actions})
-        print(f"{sym:10s} {len(prices):5d} rows {prices[0]['d']}..{prices[-1]['d']}  actions {len(actions)}")
+        print(f"{sym:10s} {len(prices):5d} rows {prices[0]['d']}..{prices[-1]['d']}  actions {len(actions)}"
+              f"  mode {'full' if full else 'upsert'}")
+    if a.check_idempotent:
+        if stale_writes:
+            print(f"NOT IDEMPOTENT: {len(stale_writes)} settled rows would be rewritten, e.g. {stale_writes[:10]}")
+            return 1
+        print(f"idempotent: a re-run rewrites nothing older than {cutoff}")
     return 0
 
 
