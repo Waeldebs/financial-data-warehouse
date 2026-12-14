@@ -87,6 +87,20 @@ class YahooHelpers(unittest.TestCase):
         self.assertEqual(st["basis"], "split_unadjusted_close")
         self.assertEqual(st["pct"], 100.0)
 
+    def test_repair_ohlc(self):
+        # UA 2021-05-05 as Yahoo sent it: low above the open
+        row = {"d": "2021-05-05", "o": 20.870001, "h": 21.825001, "l": 21.0, "c": 21.129999}
+        fixes = self.yp.repair_ohlc(row)
+        self.assertEqual(row["l"], 20.870001)
+        self.assertEqual(row["h"], 21.825001)
+        self.assertEqual([(f["field"], f["vendor_value"]) for f in fixes], [("low", 21.0)])
+        self.assertEqual(self.yp.repair_ohlc(row), [])            # idempotent
+
+    def test_repair_ohlc_leaves_good_bars(self):
+        row = {"d": "2024-01-02", "o": 10.0, "h": 11.0, "l": 9.0, "c": 10.5}
+        self.assertEqual(self.yp.repair_ohlc(row), [])
+        self.assertEqual((row["h"], row["l"]), (11.0, 9.0))
+
 
 class FuturesCalendar(unittest.TestCase):
     @classmethod
