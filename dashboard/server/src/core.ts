@@ -29,6 +29,7 @@ export interface FuturesRow {
   front_price: number | null; spx_close: number | null; fair_value_1m: number | null; rate: number | null; dividend_yield: number | null;
   carry: number | null; implied_carry: number | null; irx_discount_pct: number | null; market_carry?: number | null;
 }
+import type { Filing } from './events.ts';
 export const EQUITY = 'Equity';
 export class WarehouseCore {
   loadedAt = '';
@@ -85,6 +86,25 @@ export class WarehouseCore {
       if (f.length && f[j].trade_date <= this.dates[t] && f[j][field] != null) out[t] = f[j][field] as number;
     }
     return out;
+  }
+
+  /** SEC filings per security (view sec_filings_by_security), insert-only. */
+  filings: Filing[] = [];
+  /** canonical company id -> filings (deduplicated by accession), newest first */
+  filingsByCo = new Map<number, Filing[]>();
+  /** session date -> filings that can affect that session */
+  filingsBySession = new Map<string, Filing[]>();
+
+  indexFilings() {
+    this.filingsByCo = new Map(); this.filingsBySession = new Map();
+    const seen = new Set<string>();
+    const sorted = [...this.filings].sort((a, b) => (b.accepted_at ?? b.filed_date).localeCompare(a.accepted_at ?? a.filed_date) || a.accession_no.localeCompare(b.accession_no) || a.security_id - b.security_id);
+    for (const f of sorted) {
+      const co = this.canon(f.security_id), key = `${co}|${f.accession_no}`;
+      if (seen.has(key)) continue; seen.add(key);
+      let a = this.filingsByCo.get(co); if (!a) this.filingsByCo.set(co, a = []); a.push(f);
+      if (f.session_date) { let b = this.filingsBySession.get(f.session_date); if (!b) this.filingsBySession.set(f.session_date, b = []); b.push(f); }
+    }
   }
 
   latestTicker = new Map<number, string>();
@@ -226,6 +246,7 @@ export class WarehouseCore {
       for (const m of ms) { this.weightPanel.set(m, comb); if (first) this.firstHeld.set(m, first); if (last) this.lastHeld.set(m, last); }
       void r;
     }
+    this.indexFilings();
   }
 
   /** Canonical company id (first identifier) for a security. */

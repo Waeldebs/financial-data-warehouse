@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { useApi, useApp, q, fmt, cls, sectorColor } from '../lib.tsx';
 import { Card, Chart, DataTable, Kpi, Loading, ErrorBox, ProxyBadge } from '../components.tsx';
 import { treemap, hbars } from '../charts.ts';
+import { EventList } from './Events.tsx';
 
 /** What changed on one IVV session versus the previous one. */
 export function Daily() {
@@ -54,6 +55,10 @@ export function Daily() {
         <Card className="c4" title="Top gainers"><Chart option={gainers} height={300} onClick={p => openStock(p.data.id)} /></Card>
         <Card className="c4" title="Top losers"><Chart option={losers} height={300} onClick={p => openStock(p.data.id)} /></Card>
         <Card className="c4" title="Contribution to index move" sub="previous weight × day return, basis points"><Chart option={contribBars} height={300} onClick={p => openStock(p.data.id)} /></Card>
+
+        <Card className="c12" title="News & filings this session" sub={`SEC filings that reached the market for ${data.date} (after the previous 16:00 ET close), biggest movers first`}>
+          <EventList rows={data.events ?? []} headlines={data.headlines ?? []} csvName={`events_${data.date}`} maxHeight={320} />
+        </Card>
 
         {(data.entered.length > 0 || data.left.length > 0 || data.idChanges.length > 0) && (
           <Card className="c12" title="Composition changes this session">

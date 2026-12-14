@@ -6,6 +6,7 @@ import { useApp, themeInk, downloadCsv, SNAPSHOT } from './lib.tsx';
 const P: Record<string, string> = {
   overview: 'M2 13h12M4 11V7M7 11V4M10 11V8M13 11V5',
   daily: 'M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3M5 9.5h2M9 9.5h2M5 11.5h2',
+  events: 'M3 2.5h7l3 3v8h-10zM10 2.5v3h3M5 8h6M5 10.5h6M5 5.5h3',
   futures: 'M2 12l3-4 3 2 3-5 3 2M2 14h12',
   risk: 'M8 1.5L14.5 13.5h-13zM8 6v3.5M8 11.5v.5',
   composition: 'M2 2h5v5H2zM9 2h5v3H9zM9 7h5v7H9zM2 9h5v5H2z',
