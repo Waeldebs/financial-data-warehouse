@@ -34,7 +34,7 @@ export class Warehouse extends WarehouseCore {
         // The view computes session_date per row, so deep offsets time out: read it in small security_id batches.
         // A failing batch is split down to single companies; anything still failing is reported in filingsStatus.
         (async () => {
-          const ids = [...new Set((await getAll<{ security_id: number }>('security_cik?select=security_id&order=security_id')).map(r => r.security_id))];
+          const ids = [...new Set((await getAll<{ security_id: number }>('security_cik?select=security_id,cik&order=security_id,cik')).map(r => r.security_id))];
           const failed: number[] = []; let lastErr = '';
           const fetchBatch = async (b: number[]): Promise<Filing[]> => {
             try {
